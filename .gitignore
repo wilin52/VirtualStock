@@ -1,0 +1,25 @@
+# Gradle and build outputs
+.gradle/
+build/
+.kotlin/
+
+# Android Studio / IntelliJ
+*.iml
+.idea/
+
+# Local machine configuration
+local.properties
+
+# Packaged artifacts and distribution files
+/dist/
+*.apk
+*.aab
+
+# Native build and captures
+/captures
+.externalNativeBuild/
+.cxx/
+
+# Logs and OS files
+*.log
+.DS_Store

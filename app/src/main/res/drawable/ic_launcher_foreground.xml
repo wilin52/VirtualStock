@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Three candlesticks centred in the adaptive-icon safe zone. -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M39,44 L39,76"
+        android:strokeColor="#F04B4B"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#F04B4B"
+        android:pathData="M34,51 h10 v17 h-10 z" />
+
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,34 L54,68"
+        android:strokeColor="#F29A38"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#F29A38"
+        android:pathData="M49,41 h10 v18 h-10 z" />
+
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M69,43 L69,82"
+        android:strokeColor="#1FC47C"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#1FC47C"
+        android:pathData="M64,51 h10 v22 h-10 z" />
+
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M29,79 L79,79"
+        android:strokeColor="#4A4B52"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round" />
+</vector>
