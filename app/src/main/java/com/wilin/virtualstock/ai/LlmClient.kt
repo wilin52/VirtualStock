@@ -7,7 +7,6 @@ import com.wilin.virtualstock.data.NewsItem
 import com.wilin.virtualstock.data.QaMessage
 import com.wilin.virtualstock.data.QaRole
 import com.wilin.virtualstock.data.ShortPosition
-import com.wilin.virtualstock.data.Signal
 import com.wilin.virtualstock.data.StockQuote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -77,16 +76,16 @@ class LlmClient(private val settings: AiSettings) {
                 ?.optString("content")
                 ?: throw IllegalStateException("模型未返回内容")
             val json = JSONObject(extractJson(content))
-            val signal = runCatching {
-                Signal.valueOf(json.optString("signal", local.signal.name).uppercase())
-            }.getOrDefault(local.signal)
-            val confidence = json.optInt("confidence", local.confidence).coerceIn(30, 95)
             val rawScore = json.optDouble("score", local.score)
             val score = when {
                 rawScore.isNaN() -> local.score
                 abs(rawScore) > 1.0 -> (rawScore / 100.0).coerceIn(-1.0, 1.0)
                 else -> rawScore.coerceIn(-1.0, 1.0)
             }
+            // Score is authoritative; signal and confidence are derived
+            // deterministically so the LLM cannot return contradictory values.
+            val signal = AiEngine.signalForScore(score)
+            val confidence = AiEngine.confidenceForScore(score)
             val summary = json.optString("summary", local.summary).ifBlank { local.summary }
             val action = json.optString("action", local.actionPlan).ifBlank { local.actionPlan }
             val reasons = json.optJSONArray("key_reasons").toStringList()
@@ -302,8 +301,8 @@ class LlmClient(private val settings: AiSettings) {
         news.take(10).forEach { appendLine("- [${it.topic}] ${it.title} (${it.source})") }
         appendLine()
         appendLine("必须只输出 JSON：")
-        appendLine("""{"signal":"BUY|HOLD|SELL","confidence":0-100,"score":-1到1,"summary":"不超过120字的中文结论","key_reasons":["..."],"risks":["..."],"action":"不超过80字的中文操作计划"}""")
-        appendLine("score 为综合评分，范围 -1 到 1；signal 需与 score 一致：score≥0.18 才能为 BUY，score≤-0.18 才能为 SELL，否则为 HOLD。")
+        appendLine("""{"score":-1到1,"summary":"不超过120字的中文结论","key_reasons":["..."],"risks":["..."],"action":"不超过80字的中文操作计划"}""")
+        appendLine("score 是唯一评分来源，范围 -1 到 1；系统会按 score 自动推导信号与置信度，请勿返回不一致的 signal/confidence。")
         appendLine("不要给出保证收益的表述。")
     }
 

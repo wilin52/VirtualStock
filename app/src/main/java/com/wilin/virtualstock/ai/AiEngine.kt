@@ -103,16 +103,8 @@ object AiEngine {
         val score = weights.entries.sumOf { (key, weight) -> (weighted[key] ?: 0.0) * weight }
             .coerceIn(-1.0, 1.0)
 
-        val signal = when {
-            score >= 0.18 -> Signal.BUY
-            score <= -0.18 -> Signal.SELL
-            else -> Signal.HOLD
-        }
-        val confidence = if (abs(score) < 0.08) {
-            (46 + abs(score) * 80).roundToInt().coerceIn(45, 58)
-        } else {
-            (54 + abs(score) * 40).roundToInt().coerceIn(52, 92)
-        }
+        val signal = signalForScore(score)
+        val confidence = confidenceForScore(score)
 
         val factors = listOf(
             Factor(
@@ -269,6 +261,23 @@ object AiEngine {
      * Number of factors that point in the same direction as the final signal.
      * Used by the optional "minimum confirming factors" strategy setting.
      */
+    /** BUY / HOLD / SELL from a -1..1 score, shared with the online parser. */
+    fun signalForScore(score: Double): Signal = when {
+        score >= 0.18 -> Signal.BUY
+        score <= -0.18 -> Signal.SELL
+        else -> Signal.HOLD
+    }
+
+    /** A deterministic, non-probabilistic confidence display derived from score. */
+    fun confidenceForScore(score: Double): Int {
+        val magnitude = abs(score)
+        return if (magnitude < 0.08) {
+            (46 + magnitude * 80).roundToInt().coerceIn(45, 58)
+        } else {
+            (54 + magnitude * 40).roundToInt().coerceIn(52, 92)
+        }
+    }
+
     fun confirmingFactorCount(analysis: AiAnalysis): Int {
         val direction = when (analysis.signal) {
             Signal.BUY -> 1.0

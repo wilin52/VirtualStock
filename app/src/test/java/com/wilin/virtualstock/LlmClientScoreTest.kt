@@ -1,6 +1,7 @@
 package com.wilin.virtualstock
 
 import com.sun.net.httpserver.HttpServer
+import com.wilin.virtualstock.ai.AiEngine
 import com.wilin.virtualstock.ai.LlmClient
 import com.wilin.virtualstock.data.AiAnalysis
 import com.wilin.virtualstock.data.AiSettings
@@ -63,7 +64,7 @@ class LlmClientScoreTest {
                 null, emptyList()
             )
             assertEquals(Signal.SELL, result.signal)
-            assertEquals(82, result.confidence)
+            assertEquals(AiEngine.confidenceForScore(-0.52), result.confidence)
             assertEquals(-0.52, result.score, 0.0001)
             assertTrue(result.model.contains("在线模型"))
             assertTrue(result.summary.contains("在线结论"))

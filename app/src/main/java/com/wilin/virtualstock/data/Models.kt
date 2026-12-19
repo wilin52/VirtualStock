@@ -271,6 +271,14 @@ data class AutoTradeConfig(
     val allowOffHours: Boolean = true
 )
 
+data class AutoRiskControl(
+    val maxPositions: Int = 8,
+    /** Daily loss limit as a percentage of initial capital; 0 disables it. */
+    val dailyLossLimitPct: Double = 3.0,
+    /** Consecutive stop-losses after which new entries pause; 0 disables it. */
+    val pauseAfterStops: Int = 2
+)
+
 data class AutoTradeLog(
     val id: String,
     val code: String,
@@ -337,6 +345,7 @@ data class AppData(
     val autoConfigs: Map<String, AutoTradeConfig> = emptyMap(),
     val autoLogs: List<AutoTradeLog> = emptyList(),
     val aiSettings: AiSettings = AiSettings(),
+    val autoRisk: AutoRiskControl = AutoRiskControl(),
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val manualBook: AccountBook

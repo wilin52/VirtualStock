@@ -72,6 +72,11 @@ class AppStore(context: Context) {
             put("model", data.aiSettings.model)
             put("apiKey", data.aiSettings.apiKey)
         })
+        put("autoRisk", JSONObject().apply {
+            put("maxPositions", data.autoRisk.maxPositions)
+            put("dailyLossLimitPct", data.autoRisk.dailyLossLimitPct)
+            put("pauseAfterStops", data.autoRisk.pauseAfterStops)
+        })
         put("createdAt", data.createdAt)
     }
 
@@ -202,6 +207,12 @@ class AppStore(context: Context) {
             model = ai?.optString("model") ?: "deepseek-chat",
             apiKey = ai?.optString("apiKey") ?: ""
         )
+        val riskJson = json.optJSONObject("autoRisk")
+        val autoRisk = AutoRiskControl(
+            maxPositions = riskJson?.optInt("maxPositions", 8) ?: 8,
+            dailyLossLimitPct = riskJson?.optDouble("dailyLossLimitPct", 3.0) ?: 3.0,
+            pauseAfterStops = riskJson?.optInt("pauseAfterStops", 2) ?: 2
+        )
         val active = runCatching {
             AccountKind.valueOf(json.optString("activeAccount", AccountKind.MANUAL.name))
         }.getOrDefault(AccountKind.MANUAL)
@@ -214,6 +225,7 @@ class AppStore(context: Context) {
             autoConfigs = autoConfigs,
             autoLogs = autoLogs,
             aiSettings = aiSettings,
+            autoRisk = autoRisk,
             createdAt = json.optLong("createdAt", System.currentTimeMillis())
         )
     }

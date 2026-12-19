@@ -19,6 +19,7 @@ import com.wilin.virtualstock.data.AiAnalysis
 import com.wilin.virtualstock.data.AiSettings
 import com.wilin.virtualstock.data.AppData
 import com.wilin.virtualstock.data.AppStore
+import com.wilin.virtualstock.data.AutoRiskControl
 import com.wilin.virtualstock.data.AutoTradeConfig
 import com.wilin.virtualstock.data.AutoTradeLog
 import com.wilin.virtualstock.data.Candle
@@ -1538,6 +1539,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         updateAutoConfig(autoConfigFor(code).copy(enabled = enabled))
     }
 
+    fun updateAutoRisk(risk: AutoRiskControl) {
+        commit(_state.value.data.copy(autoRisk = risk), "自动交易账户级风控已更新")
+    }
+
     private data class AutoEvidence(
         val macro: MacroData,
         val short: ShortPosition?,
@@ -1638,6 +1643,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     it.action in setOf("BUY", "SELL", "STOP", "TAKE")
             }
             if (tradesToday >= config.maxTradesPerDay) continue
+            val risk = dataNow.autoRisk
+            val openPositions = dataNow.aiBook.positions.size
+            val lossCapHit = risk.dailyLossLimitPct > 0 &&
+                TradingEngine.metrics(dataNow.aiBook, _state.value.quotes, dataNow.initialCapital).todayPnl <=
+                -dataNow.initialCapital * risk.dailyLossLimitPct / 100.0
+            val pausedByStops = risk.pauseAfterStops > 0 &&
+                consecutiveStops(dataNow.autoLogs, config.code) >= risk.pauseAfterStops
+            val minFactors = if (autoOnline) maxOf(config.minConfirmingFactors, 2) else config.minConfirmingFactors
             val position = dataNow.aiBook.positions[config.code]
             val localAnalysis = AiEngine.analyze(
                 quote, ev.minute, ev.candles, ev.macro, ev.short, ev.news
@@ -1670,12 +1683,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         when {
                             position == null && decisionAnalysis.signal == Signal.BUY &&
                                 decisionAnalysis.confidence >= config.minConfidence &&
-                                AiEngine.confirmingFactorCount(decisionAnalysis) >= config.minConfirmingFactors -> {
+                                AiEngine.confirmingFactorCount(decisionAnalysis) >= minFactors &&
+                                !lossCapHit &&
+                                openPositions < risk.maxPositions &&
+                                !pausedByStops -> {
                                 autoBuy(config, quote, decisionAnalysis)
                             }
                             position != null && decisionAnalysis.signal == Signal.SELL &&
                                 decisionAnalysis.confidence >= config.minConfidence &&
-                                AiEngine.confirmingFactorCount(decisionAnalysis) >= config.minConfirmingFactors -> {
+                                AiEngine.confirmingFactorCount(decisionAnalysis) >= minFactors -> {
                                 autoSell(config, quote, position, "SELL", "AI 转空减仓", decisionAnalysis)
                             }
                         }
@@ -1683,6 +1699,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    private fun consecutiveStops(logs: List<AutoTradeLog>, code: String): Int {
+        var count = 0
+        val trades = logs.filter { it.code == code && it.action in setOf("BUY", "SELL", "STOP", "TAKE") }
+            .sortedByDescending { it.timestamp }
+        for (log in trades) {
+            if (log.action == "STOP") count++ else return count
+        }
+        return count
     }
 
     private fun buildBuyReason(analysis: AiAnalysis, quote: StockQuote): String {

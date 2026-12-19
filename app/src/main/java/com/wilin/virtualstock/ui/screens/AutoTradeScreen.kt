@@ -71,6 +71,7 @@ import kotlin.math.roundToInt
 fun AutoTradeScreen(state: AppUiState, viewModel: AppViewModel, code: String) {
     val config = viewModel.autoConfigFor(code)
     val aiSettings = state.data.aiSettings
+    val risk = state.data.autoRisk
     var draft by remember(code) { mutableStateOf(config) }
     val quote = state.quotes[code]
     val stock = StockCatalog.find(code) ?: quote?.let { StockCatalog.stockFromQuote(it) }
@@ -219,6 +220,47 @@ fun AutoTradeScreen(state: AppUiState, viewModel: AppViewModel, code: String) {
                             fontSize = 8.5.sp
                         )
                     }
+                }
+            }
+            item {
+                VCard(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    Text("账户级自动交易风控", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "对所有已启用自动策略生效；只限制新开仓，不影响止损/止盈/信号卖出。",
+                        color = TextTertiary,
+                        fontSize = 8.5.sp,
+                        lineHeight = 12.sp
+                    )
+                    ConfigSlider(
+                        label = "最大同时持仓数",
+                        value = "${risk.maxPositions} 只",
+                        sliderValue = risk.maxPositions.toFloat(),
+                        range = 1f..10f,
+                        onChange = {
+                            viewModel.updateAutoRisk(risk.copy(maxPositions = it.roundToInt()))
+                        }
+                    )
+                    ConfigSlider(
+                        label = "当日亏损熔断",
+                        value = if (risk.dailyLossLimitPct <= 0) "关闭" else String.format(Locale.US, "%.1f%%", risk.dailyLossLimitPct),
+                        sliderValue = risk.dailyLossLimitPct.toFloat(),
+                        range = 0f..10f,
+                        onChange = {
+                            viewModel.updateAutoRisk(risk.copy(dailyLossLimitPct = (it * 2f).roundToInt() / 2.0))
+                        }
+                    )
+                    ConfigSlider(
+                        label = "连续止损暂停",
+                        value = if (risk.pauseAfterStops <= 0) "关闭" else "${risk.pauseAfterStops} 次",
+                        sliderValue = risk.pauseAfterStops.toFloat(),
+                        range = 0f..5f,
+                        onChange = {
+                            viewModel.updateAutoRisk(risk.copy(pauseAfterStops = it.roundToInt()))
+                        }
+                    )
                 }
             }
             item {
