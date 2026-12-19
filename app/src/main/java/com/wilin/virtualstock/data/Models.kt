@@ -314,14 +314,38 @@ data class QaMessage(
     val dataNote: String = ""
 )
 
+enum class AiApiStyle { OPENAI_COMPATIBLE, ANTHROPIC, GEMINI }
+
+data class AiProviderInfo(
+    val id: String,
+    val label: String,
+    val baseUrl: String,
+    val defaultModel: String,
+    val style: AiApiStyle,
+    val keyHint: String
+)
+
+object AiProviders {
+    val all: List<AiProviderInfo> = listOf(
+        AiProviderInfo("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", AiApiStyle.OPENAI_COMPATIBLE, "sk-…"),
+        AiProviderInfo("codex", "Codex · OpenAI", "https://api.openai.com/v1", "gpt-5.1-codex", AiApiStyle.OPENAI_COMPATIBLE, "sk-…"),
+        AiProviderInfo("claude", "Claude · Anthropic", "https://api.anthropic.com/v1", "claude-sonnet-4-5-20250929", AiApiStyle.ANTHROPIC, "sk-ant-…"),
+        AiProviderInfo("gemini", "Gemini · Google", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash", AiApiStyle.GEMINI, "AIza…")
+    )
+
+    fun from(id: String): AiProviderInfo = all.firstOrNull { it.id == id } ?: all.first()
+}
+
 data class AiSettings(
     val remoteEnabled: Boolean = false,
     val autoUseOnline: Boolean = false,
+    val provider: String = "deepseek",
     val baseUrl: String = "https://api.deepseek.com/v1",
     val model: String = "deepseek-chat",
     val apiKey: String = ""
 ) {
     val configured: Boolean get() = remoteEnabled && apiKey.isNotBlank() && baseUrl.isNotBlank()
+    val providerInfo: AiProviderInfo get() = AiProviders.from(provider)
 }
 
 data class AccountBook(

@@ -68,6 +68,7 @@ class AppStore(context: Context) {
         put("aiSettings", JSONObject().apply {
             put("remoteEnabled", data.aiSettings.remoteEnabled)
             put("autoUseOnline", data.aiSettings.autoUseOnline)
+            put("provider", data.aiSettings.provider)
             put("baseUrl", data.aiSettings.baseUrl)
             put("model", data.aiSettings.model)
             put("apiKey", data.aiSettings.apiKey)
@@ -203,6 +204,7 @@ class AppStore(context: Context) {
         val aiSettings = AiSettings(
             remoteEnabled = ai?.optBoolean("remoteEnabled") ?: false,
             autoUseOnline = ai?.optBoolean("autoUseOnline") ?: false,
+            provider = ai?.optString("provider") ?: "deepseek",
             baseUrl = ai?.optString("baseUrl") ?: "https://api.deepseek.com/v1",
             model = ai?.optString("model") ?: "deepseek-chat",
             apiKey = ai?.optString("apiKey") ?: ""

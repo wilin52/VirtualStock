@@ -139,6 +139,26 @@ fun AiSettingsScreen(state: AppUiState, viewModel: AppViewModel) {
                         )
                     )
                 }
+                Spacer(Modifier.height(9.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(NightSurface2)
+                        .clickable { viewModel.openModelSelect() }
+                        .padding(horizontal = 11.dp, vertical = 9.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "选择模型 / 服务商",
+                            color = AccentOrange,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("Claude · DeepSeek · Codex · Gemini →", color = TextTertiary, fontSize = 9.5.sp)
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 FieldLabel("Base URL")
                 Field(
@@ -242,6 +262,7 @@ fun AiSettingsScreen(state: AppUiState, viewModel: AppViewModel) {
                             AiSettings(
                                 remoteEnabled = remote,
                                 autoUseOnline = autoUseOnline && remote,
+                                provider = current.provider,
                                 baseUrl = baseUrl,
                                 model = model,
                                 apiKey = apiKey

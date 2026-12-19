@@ -584,6 +584,19 @@ signal = BUY if score >= 0.18
 2. **自动交易**：同一结构化评分在自动策略开关打开时进入 AI 自动账户决策。
 3. **交易问答**：支持普通 `chat` 与 function calling 工具调用。
 
+### 5.1.1 多服务商支持
+
+`AiSettings.provider` + `AiProviders` 描述服务商元数据（Base URL、默认模型、接口风格、Key 前缀）：
+
+| 服务商 | 接口风格 | 在线问答工具 |
+| --- | --- | --- |
+| DeepSeek | OpenAI 兼容 `/chat/completions` | 支持 |
+| Codex (OpenAI) | OpenAI 兼容 `/chat/completions` | 支持 |
+| Claude (Anthropic) | Anthropic `/v1/messages` | 回退普通 chat |
+| Gemini (Google) | `generateContent` | 回退普通 chat |
+
+`LlmClient` 根据 `providerInfo.style` 路由请求，并提供 `listModels()` 从各家 `/models` 接口拉取模型列表。模型选择页可切换到任一服务商、拉取模型列表或手动填写任意模型 ID。
+
 ### 5.2 在线研究增强：`LlmClient.enhance`
 
 流程：
@@ -755,10 +768,10 @@ sequenceDiagram
 | 功能 | 默认 | 在线开关 | 在线模型用途 | 失败策略 |
 | --- | --- | --- | --- | --- |
 | 个股 AI 研判 | 本地 | `remoteEnabled` | 返回评分、信号、置信度、总结 | 本地回退 |
-| 每日 AI 推荐 | 本地快速扫描 | 不经在线模型 | 无 | 无 |
+| 每日 AI 推荐 | 本地扫描 + top N 在线复核 | `remoteEnabled` 已配置即启用 | 重新评分高/低候选 | 在线失败回退本地 |
 | 自动交易信号 | 本地 | `autoUseOnline` + `remoteEnabled` | 信号、置信度、评分 | 本地回退并记录模型 |
 | 止损/止盈 | 本地规则 | 不受在线开关影响 | 无 | 立即执行 |
-| 自动复盘 | 本地 | 当前不参与 | 无 | 本地 |
+| 自动复盘 | 本地 + 可选在线复盘 | `remoteEnabled` 已配置即启用 | 复盘结论与改进建议 | 在线失败回退本地 |
 | 交易问答 | 本地规则 | 用户切换 `QaMode.ONLINE` | function calling 工具 + 回答 | 预取数据 chat，再本地 |
 | 问答策略优化 | 本地规则 | 可用远程 | 生成参数建议 | 本地方案 |
 | 详情图表 | 本地数据投影 | 无 | 无 | 无 |
@@ -837,7 +850,7 @@ sequenceDiagram
 - 交易流水有 500 条上限，自动日志有 150 条上限，不是完整审计存储。
 - 在线自动评分不持久化，重启后重新请求；在线信号不绕过本地风控。
 - 在线问答 agent 依赖模型服务商支持 `tools` / function calling；不支持时回退普通 chat。
-- 每日 AI 推荐仍使用本地快速评分，不接入在线模型。
+- 每日 AI 推荐默认本地快速扫描；在线模型已配置时，对本地评分最高的前 5 只和最低的前 5 只做在线复核后重新排序，避免全量调用模型产生大量 Token。
 - 问答消息只在内存中；重启会丢失。
 
 ### 10.2 建议演进

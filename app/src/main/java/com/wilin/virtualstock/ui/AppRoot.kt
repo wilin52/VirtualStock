@@ -30,6 +30,7 @@ import com.wilin.virtualstock.ui.screens.AutoTradeScreen
 import com.wilin.virtualstock.ui.screens.CompareScreen
 import com.wilin.virtualstock.ui.screens.DetailScreen
 import com.wilin.virtualstock.ui.screens.MainScreen
+import com.wilin.virtualstock.ui.screens.ModelSelectionScreen
 import com.wilin.virtualstock.ui.screens.SetupScreen
 import com.wilin.virtualstock.ui.theme.NightBg
 import com.wilin.virtualstock.ui.theme.NightSurface2
@@ -93,6 +94,10 @@ fun VirtualStockApp(viewModel: AppViewModel = viewModel()) {
                     viewModel = viewModel
                 )
                 Screen.AiSettings -> AiSettingsScreen(
+                    state = state,
+                    viewModel = viewModel
+                )
+                Screen.ModelSelect -> ModelSelectionScreen(
                     state = state,
                     viewModel = viewModel
                 )

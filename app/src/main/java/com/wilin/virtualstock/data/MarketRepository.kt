@@ -22,6 +22,11 @@ data class StockDetailData(
     val orderBook: OrderBook
 )
 
+private data class RecommendationCandidate(
+    val item: RecommendationItem,
+    val short: ShortPosition?
+)
+
 class MarketRepository(private val api: MarketApi = MarketApi()) {
 
     private val quoteCache = ConcurrentHashMap<String, StockQuote>()
@@ -159,11 +164,15 @@ class MarketRepository(private val api: MarketApi = MarketApi()) {
     }
 
     /**
-     * Fast daily ranking across a liquid HK universe. It uses the same local
-     * AiEngine, but omits per-stock news to avoid 20× six news requests; the
-     * detail page still performs the full news-aware analysis on demand.
+     * Daily ranking. Uses the local AiEngine for the full universe, then
+     * optionally re-scores the top and bottom candidates with the configured
+     * online model to avoid a full-universe token bill.
      */
-    suspend fun scanRecommendations(codes: List<String>): List<RecommendationItem> {
+    suspend fun scanRecommendations(
+        codes: List<String>,
+        aiSettings: AiSettings? = null,
+        onlineTopN: Int = 10
+    ): List<RecommendationItem> {
         val unique = codes.map { StockCatalog.normalizeCode(it) }.distinct().take(24)
         if (unique.isEmpty()) return emptyList()
         val quotes = runCatching { api.fetchQuotes(unique) }.getOrDefault(emptyMap())
@@ -175,7 +184,7 @@ class MarketRepository(private val api: MarketApi = MarketApi()) {
             quotes.values.firstOrNull()?.let { api.fetchShortPosition(it.code, it.totalShares) }
         }
         val gate = Semaphore(6)
-        return coroutineScope {
+        val candidates = coroutineScope {
             unique.map { code ->
                 async {
                     gate.withPermit {
@@ -184,11 +193,36 @@ class MarketRepository(private val api: MarketApi = MarketApi()) {
                         val candles = runCatching { api.fetchCandles(code, 120) }.getOrDefault(emptyList())
                         val short = runCatching { api.fetchShortPosition(code, quote.totalShares) }.getOrNull()
                         val analysis = AiEngine.analyze(quote, minute, candles, macro, short, macroNews)
-                        RecommendationItem(quote, analysis)
+                        RecommendationCandidate(RecommendationItem(quote, analysis), short)
                     }
                 }
-            }.awaitAll().filterNotNull().sortedByDescending { it.analysis.score }
+            }.awaitAll().filterNotNull()
         }
+        var items = candidates.sortedByDescending { it.item.analysis.score }.map { it.item }
+        if (aiSettings != null && aiSettings.configured && candidates.size > 1) {
+            val sorted = candidates.sortedByDescending { it.item.analysis.score }
+            val half = (onlineTopN / 2).coerceAtLeast(3)
+            val longs = sorted.take(half)
+            val shorts = sorted.takeLast(half)
+            val picked = (longs + shorts).distinctBy { it.item.quote.code }
+            val refined = items.associateBy { it.quote.code }.toMutableMap()
+            for (candidate in picked) {
+                val online = runCatching {
+                    LlmClient(aiSettings).enhance(
+                        quote = candidate.item.quote,
+                        local = candidate.item.analysis,
+                        macro = macro,
+                        short = candidate.short,
+                        news = macroNews
+                    )
+                }.getOrNull()
+                if (online != null) {
+                    refined[candidate.item.quote.code] = candidate.item.copy(analysis = online)
+                }
+            }
+            items = refined.values.sortedByDescending { it.analysis.score }
+        }
+        return items
     }
 
     suspend fun analyze(

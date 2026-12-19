@@ -7,6 +7,9 @@ import com.wilin.virtualstock.data.Side
 import com.wilin.virtualstock.data.StockQuote
 import com.wilin.virtualstock.data.TradeRecord
 import com.wilin.virtualstock.data.TradingEngine
+import com.wilin.virtualstock.data.formatPrice
+import com.wilin.virtualstock.data.formatShortDate
+import org.json.JSONObject
 import java.util.Locale
 
 data class ReviewedTrade(
@@ -197,4 +200,46 @@ object ReviewEngine {
 
     private fun money(value: Double): String =
         "HK$ " + String.format(Locale.US, "%,.2f", if (kotlin.math.abs(value) < 0.005) 0.0 else value)
+
+    /** Compact metrics + trades for the online review model. */
+    fun remoteSystemPrompt(result: AiReviewResult): String = buildString {
+        append("你是港股模拟盘的自动交易复盘助手。请基于下面的统计数据与逐笔成交，输出一个 JSON 对象：")
+        append("""{"narrative":"不超过160字的中文复盘结论","lessons":["不超过30字的改进建议"]}""")
+        append("。结论必须引用数据，不能编造成交或收益，不能给出实盘投资指令。\n\n")
+        append("统计数据：AI自动账户总资产 ${money(result.aiAccountTotal)}，收益率 ${String.format(Locale.US, "%+.2f%%", result.aiReturnPct)}；")
+        append("人工账户收益率 ${String.format(Locale.US, "%+.2f%%", result.manualReturnPct)}；")
+        append("自动成交 ${result.autoTrades} 笔，已平仓 ${result.closedTrades} 笔，胜率 ${String.format(Locale.US, "%.1f", result.winRatePct)}%；")
+        append("止损 ${result.stopLossCount} 次，止盈 ${result.takeProfitCount} 次，信号卖出 ${result.signalSellCount} 次；")
+        append("已实现 ${money(result.realizedPnl)}，浮动 ${money(result.openPnl)}，合计 ${money(result.totalPnl)}，费用 ${money(result.totalFees)}。\n")
+        append("逐笔成交：\n")
+        result.trades.forEach { t ->
+            val log = t.log
+            append(
+                "- ${formatShortDate(t.order.timestamp)} ${t.order.code} ${t.order.name} " +
+                    "${if (t.order.side == Side.BUY) "买入" else "卖出"} ${t.order.quantity} 股 @${formatPrice(t.order.price)}" +
+                    (t.outcomePnl?.let { "，已实现 ${String.format(Locale.US, "%+,.2f", it)}" } ?: "") +
+                    (log?.let { "；${it.action} 模型 ${it.model.ifBlank { "未记录" }} 评分 ${String.format(Locale.US, "%+.2f", it.score)}" } ?: "") + "\n"
+            )
+        }
+    }
+
+    /** Parse the online narrative/lessons, falling back to the local result. */
+    fun parseOnline(result: AiReviewResult, content: String, modelName: String): AiReviewResult {
+        val start = content.indexOf('{')
+        val end = content.lastIndexOf('}')
+        if (start < 0 || end <= start) return result
+        return runCatching {
+            val json = JSONObject(content.substring(start, end + 1))
+            val narrative = json.optString("narrative", result.narrative).ifBlank { result.narrative }
+            val lessons = json.optJSONArray("lessons")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { it.isNotBlank() } }
+            } ?: result.lessons
+            result.copy(
+                narrative = narrative,
+                lessons = lessons,
+                model = "在线复盘模型 · $modelName",
+                generatedAt = System.currentTimeMillis()
+            )
+        }.getOrDefault(result)
+    }
 }

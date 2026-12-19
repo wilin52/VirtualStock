@@ -365,7 +365,8 @@ private fun RecommendationSection(
         Spacer(Modifier.height(4.dp))
         Text(
             if (state.recommendationsAt > 0) {
-                "今日扫描 ${state.recommendationsScanned} 只 · 生成于 ${formatClock(state.recommendationsAt)} · 不构成投资建议"
+                val online = if (state.recommendationsOnlineCount > 0) " · 在线复核 ${state.recommendationsOnlineCount} 只" else ""
+                "今日扫描 ${state.recommendationsScanned} 只$online · 生成于 ${formatClock(state.recommendationsAt)} · 不构成投资建议"
             } else {
                 "基于当前行情、分时买卖、均线、美债/美元、政策与 SFC 淡仓"
             },

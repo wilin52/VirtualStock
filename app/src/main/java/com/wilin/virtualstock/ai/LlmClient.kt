@@ -1,6 +1,7 @@
 package com.wilin.virtualstock.ai
 
 import com.wilin.virtualstock.data.AiAnalysis
+import com.wilin.virtualstock.data.AiApiStyle
 import com.wilin.virtualstock.data.AiSettings
 import com.wilin.virtualstock.data.MacroData
 import com.wilin.virtualstock.data.NewsItem
@@ -18,10 +19,14 @@ import java.net.URL
 import kotlin.math.abs
 
 /**
- * Optional OpenAI-compatible chat completions client (DeepSeek compatible).
- * The key is supplied by the user and stored only in app-private preferences.
+ * Multi-provider LLM client. DeepSeek/Codex use OpenAI-compatible
+ * chat/completions, Claude uses Anthropic Messages, Gemini uses generateContent.
  */
 class LlmClient(private val settings: AiSettings) {
+
+    private val style: AiApiStyle get() = settings.providerInfo.style
+    private val model: String get() = settings.model.ifBlank { settings.providerInfo.defaultModel }
+    private val base: String get() = settings.baseUrl.trim().trimEnd('/')
 
     suspend fun enhance(
         quote: StockQuote,
@@ -30,149 +35,83 @@ class LlmClient(private val settings: AiSettings) {
         short: ShortPosition?,
         news: List<NewsItem>
     ): AiAnalysis = withContext(Dispatchers.IO) {
-        val endpoint = settings.baseUrl.trim().trimEnd('/').let {
-            if (it.endsWith("/chat/completions")) it else "$it/chat/completions"
-        }
-        val body = JSONObject().apply {
-            put("model", settings.model.ifBlank { "deepseek-chat" })
-            put("temperature", 0.2)
-            put("max_tokens", 900)
-            put("messages", JSONArray().apply {
-                put(JSONObject().apply {
-                    put("role", "system")
-                    put(
-                        "content",
-                        "你是严谨的港股模拟盘研究助手。只根据用户提供的数据分析，不编造事实，" +
-                            "不承诺收益。输出必须是单个 JSON 对象，不要 Markdown。"
-                    )
-                })
-                put(JSONObject().apply {
-                    put("role", "user")
-                    put("content", buildPrompt(quote, local, macro, short, news))
-                })
-            })
-        }
-        val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 20_000
-            readTimeout = 40_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("Authorization", "Bearer ${settings.apiKey}")
-            setRequestProperty("Accept", "application/json")
-        }
-        try {
-            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
-            if (status !in 200..299) {
-                throw IllegalStateException("模型接口 HTTP $status: ${text.take(160)}")
-            }
-            val root = JSONObject(text)
-            val content = root.optJSONArray("choices")
-                ?.optJSONObject(0)
-                ?.optJSONObject("message")
-                ?.optString("content")
-                ?: throw IllegalStateException("模型未返回内容")
-            val json = JSONObject(extractJson(content))
-            val rawScore = json.optDouble("score", local.score)
-            val score = when {
-                rawScore.isNaN() -> local.score
-                abs(rawScore) > 1.0 -> (rawScore / 100.0).coerceIn(-1.0, 1.0)
-                else -> rawScore.coerceIn(-1.0, 1.0)
-            }
-            // Score is authoritative; signal and confidence are derived
-            // deterministically so the LLM cannot return contradictory values.
-            val signal = AiEngine.signalForScore(score)
-            val confidence = AiEngine.confidenceForScore(score)
-            val summary = json.optString("summary", local.summary).ifBlank { local.summary }
-            val action = json.optString("action", local.actionPlan).ifBlank { local.actionPlan }
-            val reasons = json.optJSONArray("key_reasons").toStringList()
-            val risks = json.optJSONArray("risks").toStringList()
-            val remoteSummary = buildString {
-                append(summary)
-                if (reasons.isNotEmpty()) {
-                    append(" 关键依据：")
-                    append(reasons.take(3).joinToString("；"))
-                    append("。")
+        val system = "你是严谨的港股模拟盘研究助手。只根据用户提供的数据分析，不编造事实，" +
+            "不承诺收益。输出必须是单个 JSON 对象，不要 Markdown。"
+        val user = buildPrompt(quote, local, macro, short, news)
+        val text = when (style) {
+            AiApiStyle.OPENAI_COMPATIBLE -> {
+                val body = JSONObject().apply {
+                    put("model", model)
+                    put("temperature", 0.2)
+                    put("max_tokens", 900)
+                    put("messages", JSONArray().apply {
+                        put(JSONObject().apply { put("role", "system"); put("content", system) })
+                        put(JSONObject().apply { put("role", "user"); put("content", user) })
+                    })
                 }
+                val root = JSONObject(httpText(openAiEndpoint(), "POST", openAiHeaders(), body))
+                root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
+                    ?: throw IllegalStateException("模型未返回内容")
             }
-            local.copy(
-                signal = signal,
-                confidence = confidence,
-                score = score,
-                summary = remoteSummary,
-                actionPlan = action,
-                risks = (risks + local.risks).distinct().take(6),
-                model = "在线模型 · ${settings.model}"
-            )
-        } finally {
-            connection.disconnect()
+            AiApiStyle.ANTHROPIC -> anthropicText(system, JSONArray().apply {
+                put(JSONObject().apply { put("role", "user"); put("content", user) })
+            }, 900, 0.2)
+            AiApiStyle.GEMINI -> geminiText(system, listOf(user))
         }
+        applyRemote(local, text)
     }
 
     /** Ask the configured chat model a follow-up question about simulated orders/reviews. */
     suspend fun chat(history: List<QaMessage>, question: String, systemPrompt: String): String =
         withContext(Dispatchers.IO) {
-            val endpoint = settings.baseUrl.trim().trimEnd('/').let {
-                if (it.endsWith("/chat/completions")) it else "$it/chat/completions"
-            }
-            val body = JSONObject().apply {
-                put("model", settings.model.ifBlank { "deepseek-chat" })
-                put("temperature", 0.25)
-                put("max_tokens", 1000)
-                put("messages", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("role", "system")
-                        put("content", systemPrompt)
-                    })
-                    history.takeLast(8).forEach { message ->
-                        put(JSONObject().apply {
-                            put("role", if (message.role == QaRole.USER) "user" else "assistant")
-                            put("content", message.text)
+            when (style) {
+                AiApiStyle.OPENAI_COMPATIBLE -> {
+                    val body = JSONObject().apply {
+                        put("model", model)
+                        put("temperature", 0.25)
+                        put("max_tokens", 1000)
+                        put("messages", JSONArray().apply {
+                            put(JSONObject().apply { put("role", "system"); put("content", systemPrompt) })
+                            history.takeLast(8).forEach { m ->
+                                put(JSONObject().apply {
+                                    put("role", if (m.role == QaRole.USER) "user" else "assistant")
+                                    put("content", m.text)
+                                })
+                            }
+                            put(JSONObject().apply { put("role", "user"); put("content", question) })
                         })
                     }
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("content", question)
-                    })
-                })
-            }
-            val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 20_000
-                readTimeout = 45_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Authorization", "Bearer ${settings.apiKey}")
-                setRequestProperty("Accept", "application/json")
-            }
-            try {
-                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                val status = connection.responseCode
-                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-                val text = stream?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
-                if (status !in 200..299) {
-                    throw IllegalStateException("模型接口 HTTP $status")
+                    val root = JSONObject(httpText(openAiEndpoint(), "POST", openAiHeaders(), body))
+                    val content = root.optJSONArray("choices")?.optJSONObject(0)
+                        ?.optJSONObject("message")?.optString("content")?.trim().orEmpty()
+                    if (content.isBlank()) throw IllegalStateException("模型未返回内容")
+                    content
                 }
-                val root = JSONObject(text)
-                val content = root.optJSONArray("choices")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?.optString("content")
-                    ?.trim()
-                    .orEmpty()
-                if (content.isBlank()) throw IllegalStateException("模型未返回内容")
-                content
-            } finally {
-                connection.disconnect()
+                AiApiStyle.ANTHROPIC -> {
+                    val messages = JSONArray().apply {
+                        history.takeLast(8).forEach { m ->
+                            put(JSONObject().apply {
+                                put("role", if (m.role == QaRole.USER) "user" else "assistant")
+                                put("content", m.text)
+                            })
+                        }
+                        put(JSONObject().apply { put("role", "user"); put("content", question) })
+                    }
+                    anthropicText(systemPrompt, messages, 1000, 0.25)
+                }
+                AiApiStyle.GEMINI -> {
+                    val parts = history.takeLast(8).map { m ->
+                        m.role to m.text
+                    } + (QaRole.USER to question)
+                    geminiChatText(systemPrompt, parts)
+                }
             }
         }
 
     /**
-     * OpenAI-compatible function-calling loop. The model decides which online
-     * data tools to call; the app executes them and returns the results.
+     * OpenAI-compatible function-calling loop. Providers that do not expose the
+     * same tools format throw here, so the caller falls back to app-side
+     * retrieval followed by a normal chat call.
      */
     suspend fun chatWithTools(
         history: List<QaMessage>,
@@ -181,36 +120,32 @@ class LlmClient(private val settings: AiSettings) {
         tools: JSONArray,
         executeTool: suspend (name: String, arguments: String) -> String
     ): String = withContext(Dispatchers.IO) {
-        val endpoint = settings.baseUrl.trim().trimEnd('/').let {
-            if (it.endsWith("/chat/completions")) it else "$it/chat/completions"
+        if (style != AiApiStyle.OPENAI_COMPATIBLE) {
+            throw IllegalStateException("当前服务商暂不支持工具调用，已回退应用在线查询")
         }
         val messages = JSONArray().apply {
-            put(JSONObject().apply {
-                put("role", "system")
-                put("content", systemPrompt)
-            })
-            history.takeLast(8).forEach { message ->
+            put(JSONObject().apply { put("role", "system"); put("content", systemPrompt) })
+            history.takeLast(8).forEach { m ->
                 put(JSONObject().apply {
-                    put("role", if (message.role == QaRole.USER) "user" else "assistant")
-                    put("content", message.text)
+                    put("role", if (m.role == QaRole.USER) "user" else "assistant")
+                    put("content", m.text)
                 })
             }
-            put(JSONObject().apply {
-                put("role", "user")
-                put("content", question)
-            })
+            put(JSONObject().apply { put("role", "user"); put("content", question) })
         }
         var lastContent = ""
         for (round in 0 until 4) {
             val body = JSONObject().apply {
-                put("model", settings.model.ifBlank { "deepseek-chat" })
+                put("model", model)
                 put("temperature", 0.25)
                 put("max_tokens", 1000)
                 put("messages", messages)
                 put("tools", tools)
                 put("tool_choice", "auto")
             }
-            val message = postChat(endpoint, body)
+            val message = JSONObject(httpText(openAiEndpoint(), "POST", openAiHeaders(), body))
+                .optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                ?: throw IllegalStateException("模型未返回内容")
             val rawContent = message.opt("content")
             val content = if (rawContent == null || rawContent == JSONObject.NULL) {
                 ""
@@ -251,34 +186,184 @@ class LlmClient(private val settings: AiSettings) {
         if (lastContent.isNotBlank()) lastContent else throw IllegalStateException("模型工具调用次数过多")
     }
 
-    private suspend fun postChat(endpoint: String, body: JSONObject): JSONObject =
-        withContext(Dispatchers.IO) {
-            val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 20_000
-                readTimeout = 45_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Authorization", "Bearer ${settings.apiKey}")
-                setRequestProperty("Accept", "application/json")
+    /** List model IDs exposed by the configured provider. */
+    suspend fun listModels(): List<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = when (style) {
+                AiApiStyle.OPENAI_COMPATIBLE -> "$base/models"
+                AiApiStyle.ANTHROPIC -> "$base/models"
+                AiApiStyle.GEMINI -> "$base/models"
             }
-            try {
-                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                val status = connection.responseCode
-                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-                val text = stream?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
-                if (status !in 200..299) {
-                    throw IllegalStateException("模型接口 HTTP $status")
+            val headers = when (style) {
+                AiApiStyle.OPENAI_COMPATIBLE -> openAiHeaders()
+                AiApiStyle.ANTHROPIC -> anthropicHeaders()
+                AiApiStyle.GEMINI -> geminiHeaders()
+            }
+            val root = JSONObject(httpText(url, "GET", headers))
+            val dataArr = root.optJSONArray("data")
+            val result = mutableListOf<String>()
+            if (dataArr != null) {
+                for (i in 0 until dataArr.length()) {
+                    val id = dataArr.optJSONObject(i)?.optString("id").orEmpty()
+                    if (id.isNotBlank()) result += id
                 }
-                val root = JSONObject(text)
-                root.optJSONArray("choices")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?: throw IllegalStateException("模型未返回内容")
-            } finally {
-                connection.disconnect()
+            } else {
+                val modelsArr = root.optJSONArray("models")
+                if (modelsArr != null) {
+                    for (i in 0 until modelsArr.length()) {
+                        val name = modelsArr.optJSONObject(i)?.optString("name").orEmpty()
+                        val id = name.substringAfterLast("models/", name)
+                        if (id.isNotBlank()) result += id
+                    }
+                }
+            }
+            result.distinct().sorted()
+        }.getOrDefault(emptyList())
+    }
+
+    // ------------------------------------------------------------------ adapters
+
+    private fun openAiEndpoint(): String =
+        if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
+
+    private fun openAiHeaders(): Map<String, String> = mapOf(
+        "Authorization" to "Bearer ${settings.apiKey}"
+    )
+
+    private fun anthropicHeaders(): Map<String, String> = mapOf(
+        "x-api-key" to settings.apiKey,
+        "anthropic-version" to "2023-06-01"
+    )
+
+    private fun geminiHeaders(): Map<String, String> = mapOf(
+        "x-goog-api-key" to settings.apiKey
+    )
+
+    private suspend fun anthropicText(
+        system: String,
+        messages: JSONArray,
+        maxTokens: Int,
+        temperature: Double
+    ): String {
+        val body = JSONObject().apply {
+            put("model", model)
+            put("max_tokens", maxTokens)
+            put("temperature", temperature)
+            put("system", system)
+            put("messages", messages)
+        }
+        val root = JSONObject(httpText("$base/messages", "POST", anthropicHeaders(), body))
+        val content = root.optJSONArray("content")?.optJSONObject(0)?.optString("text")?.trim().orEmpty()
+        if (content.isBlank()) throw IllegalStateException("模型未返回内容")
+        return content
+    }
+
+    private suspend fun geminiText(system: String, userParts: List<String>): String {
+        val body = JSONObject().apply {
+            put("system_instruction", JSONObject().apply {
+                put("parts", JSONArray().apply { put(JSONObject().apply { put("text", system) }) })
+            })
+            put("contents", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("parts", JSONArray().apply {
+                        userParts.forEach { put(JSONObject().apply { put("text", it) }) }
+                    })
+                })
+            })
+        }
+        return geminiGenerate(body)
+    }
+
+    private suspend fun geminiChatText(system: String, parts: List<Pair<QaRole, String>>): String {
+        val body = JSONObject().apply {
+            put("system_instruction", JSONObject().apply {
+                put("parts", JSONArray().apply { put(JSONObject().apply { put("text", system) }) })
+            })
+            put("contents", JSONArray().apply {
+                parts.forEach { (role, text) ->
+                    put(JSONObject().apply {
+                        put("role", if (role == QaRole.USER) "user" else "model")
+                        put("parts", JSONArray().apply { put(JSONObject().apply { put("text", text) }) })
+                    })
+                }
+            })
+        }
+        return geminiGenerate(body)
+    }
+
+    private suspend fun geminiGenerate(body: JSONObject): String {
+        val url = "$base/models/$model:generateContent"
+        val root = JSONObject(httpText(url, "POST", geminiHeaders(), body))
+        val text = root.optJSONArray("candidates")?.optJSONObject(0)
+            ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)
+            ?.optString("text")?.trim().orEmpty()
+        if (text.isBlank()) throw IllegalStateException("模型未返回内容")
+        return text
+    }
+
+    private fun applyRemote(local: AiAnalysis, content: String): AiAnalysis {
+        val json = JSONObject(extractJson(content))
+        val rawScore = json.optDouble("score", local.score)
+        val score = when {
+            rawScore.isNaN() -> local.score
+            abs(rawScore) > 1.0 -> (rawScore / 100.0).coerceIn(-1.0, 1.0)
+            else -> rawScore.coerceIn(-1.0, 1.0)
+        }
+        val signal = AiEngine.signalForScore(score)
+        val confidence = AiEngine.confidenceForScore(score)
+        val summary = json.optString("summary", local.summary).ifBlank { local.summary }
+        val action = json.optString("action", local.actionPlan).ifBlank { local.actionPlan }
+        val reasons = json.optJSONArray("key_reasons").toStringList()
+        val risks = json.optJSONArray("risks").toStringList()
+        val remoteSummary = buildString {
+            append(summary)
+            if (reasons.isNotEmpty()) {
+                append(" 关键依据：")
+                append(reasons.take(3).joinToString("；"))
+                append("。")
             }
         }
+        return local.copy(
+            signal = signal,
+            confidence = confidence,
+            score = score,
+            summary = remoteSummary,
+            actionPlan = action,
+            risks = (risks + local.risks).distinct().take(6),
+            model = "在线模型 · ${settings.model}"
+        )
+    }
+
+    private suspend fun httpText(
+        url: String,
+        method: String,
+        headers: Map<String, String>,
+        body: JSONObject? = null
+    ): String = withContext(Dispatchers.IO) {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 20_000
+            readTimeout = 60_000
+            doOutput = body != null
+            setRequestProperty("Accept", "application/json")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        try {
+            if (body != null) {
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
+            if (status !in 200..299) {
+                throw IllegalStateException("模型接口 HTTP $status: ${text.take(160)}")
+            }
+            text
+        } finally {
+            connection.disconnect()
+        }
+    }
 
     private fun buildPrompt(
         quote: StockQuote,

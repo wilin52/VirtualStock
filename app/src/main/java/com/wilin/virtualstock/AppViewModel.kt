@@ -10,6 +10,7 @@ import com.wilin.virtualstock.ai.QaContext
 import com.wilin.virtualstock.ai.QaConfigChange
 import com.wilin.virtualstock.ai.QaEngine
 import com.wilin.virtualstock.ai.QaOptimizationPlan
+import com.wilin.virtualstock.ai.AiReviewResult
 import com.wilin.virtualstock.ai.QaOptimizer
 import com.wilin.virtualstock.ai.ReviewEngine
 import com.wilin.virtualstock.data.AccountBook
@@ -19,6 +20,7 @@ import com.wilin.virtualstock.data.AiAnalysis
 import com.wilin.virtualstock.data.AiSettings
 import com.wilin.virtualstock.data.AppData
 import com.wilin.virtualstock.data.AppStore
+import com.wilin.virtualstock.data.AiProviders
 import com.wilin.virtualstock.data.AutoRiskControl
 import com.wilin.virtualstock.data.AutoTradeConfig
 import com.wilin.virtualstock.data.AutoTradeLog
@@ -79,6 +81,7 @@ sealed interface Screen {
     data object AiReview : Screen
     data object AiQa : Screen
     data object AiSettings : Screen
+    data object ModelSelect : Screen
 }
 
 data class AppUiState(
@@ -119,6 +122,10 @@ data class AppUiState(
     val recommendationsDate: String? = null,
     val lastRecommendationAttemptAt: Long = 0L,
     val recommendationsScanned: Int = 0,
+    val recommendationsOnlineCount: Int = 0,
+    val review: AiReviewResult? = null,
+    val reviewLoading: Boolean = false,
+    val reviewError: String? = null,
     val qaMessages: List<QaMessage> = emptyList(),
     val qaMode: QaMode = QaMode.LOCAL,
     val qaLoading: Boolean = false,
@@ -126,7 +133,11 @@ data class AppUiState(
     val qaFocusCode: String? = null,
     val qaFocusTradeId: String = "",
     val qaReturnScreen: Screen? = null,
-    val qaProposal: QaOptimizationPlan? = null
+    val qaProposal: QaOptimizationPlan? = null,
+    val modelSelectProvider: String = "deepseek",
+    val modelList: List<String> = emptyList(),
+    val modelListLoading: Boolean = false,
+    val modelListError: String? = null
 ) {
     val selectedQuote: StockQuote?
         get() = when (val s = screen) {
@@ -164,6 +175,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var newsJob: Job? = null
     private var recommendationJob: Job? = null
     private var qaJob: Job? = null
+    private var reviewJob: Job? = null
     private val evidence = mutableMapOf<String, AutoEvidence>()
     private val preparingEvidence = mutableSetOf<String>()
     private val lastAutoTradeAt = mutableMapOf<String, Long>()
@@ -340,10 +352,129 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openReview() {
         _state.update { it.copy(screen = Screen.AiReview) }
+        generateReview()
+    }
+
+    fun generateReview() {
+        val current = _state.value
+        val local = ReviewEngine.review(
+            aiBook = current.data.aiBook,
+            manualBook = current.data.manualBook,
+            initialCapital = current.data.initialCapital,
+            autoLogs = current.data.autoLogs,
+            quotes = current.quotes
+        )
+        val settings = current.data.aiSettings
+        _state.update {
+            it.copy(
+                review = local,
+                reviewLoading = settings.configured,
+                reviewError = null
+            )
+        }
+        if (!settings.configured) return
+        reviewJob?.cancel()
+        reviewJob = viewModelScope.launch {
+            try {
+                val raw = LlmClient(settings).chat(
+                    history = emptyList(),
+                    question = "请根据统计数据生成复盘结论和改进建议。",
+                    systemPrompt = ReviewEngine.remoteSystemPrompt(local)
+                )
+                val online = ReviewEngine.parseOnline(local, raw, settings.model)
+                _state.update { it.copy(review = online, reviewLoading = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        reviewLoading = false,
+                        reviewError = e.message ?: "在线复盘生成失败"
+                    )
+                }
+            }
+        }
     }
 
     fun openAiSettings() {
         _state.update { it.copy(screen = Screen.AiSettings) }
+    }
+
+    fun openModelSelect() {
+        val settings = _state.value.data.aiSettings
+        _state.update {
+            it.copy(
+                screen = Screen.ModelSelect,
+                modelSelectProvider = settings.provider,
+                modelList = emptyList(),
+                modelListError = null
+            )
+        }
+    }
+
+    fun setModelSelectProvider(id: String) {
+        _state.update {
+            it.copy(modelSelectProvider = id, modelList = emptyList(), modelListError = null)
+        }
+    }
+
+    fun loadModelList(providerId: String, baseUrl: String, apiKey: String) {
+        val provider = AiProviders.from(providerId)
+        val base = baseUrl.trim().trimEnd('/').ifBlank { provider.baseUrl }
+        _state.update { it.copy(modelListLoading = true, modelListError = null, modelList = emptyList()) }
+        viewModelScope.launch {
+            try {
+                val models = LlmClient(
+                    AiSettings(
+                        remoteEnabled = true,
+                        provider = providerId,
+                        baseUrl = base,
+                        model = provider.defaultModel,
+                        apiKey = apiKey.trim()
+                    )
+                ).listModels()
+                _state.update { it.copy(modelListLoading = false, modelList = models) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        modelListLoading = false,
+                        modelListError = e.message ?: "获取模型列表失败"
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveModelSelection(providerId: String, baseUrl: String, model: String, apiKey: String) {
+        val provider = AiProviders.from(providerId)
+        val base = baseUrl.trim().trimEnd('/').ifBlank { provider.baseUrl }
+        val modelName = model.trim().ifBlank { provider.defaultModel }
+        val key = apiKey.trim()
+        if (key.isNotBlank() && !base.startsWith("http")) {
+            showMessage("Base URL 需要以 http:// 或 https:// 开头")
+            return
+        }
+        val current = _state.value.data.aiSettings
+        val updated = current.copy(
+            remoteEnabled = key.isNotBlank(),
+            autoUseOnline = current.autoUseOnline && key.isNotBlank(),
+            provider = providerId,
+            baseUrl = base,
+            model = modelName,
+            apiKey = key
+        )
+        onlineAutoCache.clear()
+        onlineAutoEpoch++
+        commit(_state.value.data.copy(aiSettings = updated), "已选择 ${provider.label} / $modelName")
+        _state.update {
+            it.copy(
+                analysis = null,
+                analysisCode = null,
+                screen = Screen.AiSettings
+            )
+        }
     }
 
     fun openQa(code: String? = null, tradeId: String? = null) {
@@ -973,6 +1104,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 true
             }
+            Screen.ModelSelect -> {
+                _state.update { it.copy(screen = Screen.AiSettings) }
+                true
+            }
             else -> false
         }
     }
@@ -1066,7 +1201,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         recommendationJob = viewModelScope.launch {
             try {
-                val items = repo.scanRecommendations(codes)
+                val onlineSettings = snapshot.data.aiSettings.takeIf { it.configured }
+                val items = repo.scanRecommendations(codes, onlineSettings, 10)
                 if (items.isEmpty()) throw IllegalStateException("扫描未取得有效行情")
                 _state.update {
                     it.copy(
@@ -1075,7 +1211,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         recommendationsError = null,
                         recommendationsAt = System.currentTimeMillis(),
                         recommendationsDate = today,
-                        recommendationsScanned = items.size
+                        recommendationsScanned = items.size,
+                        recommendationsOnlineCount = items.count { it.analysis.model.startsWith("在线模型") }
                     )
                 }
             } catch (e: Exception) {

@@ -64,7 +64,7 @@ import java.util.Locale
 
 @Composable
 fun AiReviewScreen(state: AppUiState, viewModel: AppViewModel) {
-    val review = ReviewEngine.review(
+    val review = state.review ?: ReviewEngine.review(
         aiBook = state.data.aiBook,
         manualBook = state.data.manualBook,
         initialCapital = state.data.initialCapital,
@@ -106,6 +106,26 @@ fun AiReviewScreen(state: AppUiState, viewModel: AppViewModel) {
                     )
                 }
                 Spacer(Modifier.height(10.dp))
+            }
+            if (state.reviewLoading) {
+                item {
+                    Text(
+                        "正在生成在线复盘…",
+                        color = TextTertiary,
+                        fontSize = 9.5.sp,
+                        modifier = Modifier.padding(vertical = 6.dp)
+                    )
+                }
+            }
+            state.reviewError?.let { error ->
+                item {
+                    Text(
+                        "在线复盘失败：$error，以下为本地复盘。",
+                        color = FallGreen,
+                        fontSize = 9.5.sp,
+                        modifier = Modifier.padding(vertical = 6.dp)
+                    )
+                }
             }
             item { ReviewSummary(review) }
             item { ReviewNarrative(review) }
