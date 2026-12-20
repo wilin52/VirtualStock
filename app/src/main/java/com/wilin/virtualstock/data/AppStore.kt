@@ -62,6 +62,9 @@ class AppStore(context: Context) {
                     put("confidence", l.confidence)
                     put("score", l.score)
                     put("model", l.model)
+                    put("factorScores", JSONObject().apply {
+                        l.factorScores.forEach { (key, value) -> put(key, value) }
+                    })
                 })
             }
         })
@@ -196,7 +199,13 @@ class AppStore(context: Context) {
                     score = o.optDouble("score", 0.0),
                     model = o.optString("model").ifBlank {
                         if (o.optString("action") in setOf("BUY", "SELL", "STOP", "TAKE")) "本地量化引擎" else ""
-                    }
+                    },
+                    factorScores = o.optJSONObject("factorScores")?.let { factors ->
+                        factors.keys().asSequence().mapNotNull { key ->
+                            val value = factors.optDouble(key, Double.NaN)
+                            key.takeIf { value.isFinite() }?.let { it to value }
+                        }.toMap()
+                    } ?: emptyMap()
                 )
             }
         }

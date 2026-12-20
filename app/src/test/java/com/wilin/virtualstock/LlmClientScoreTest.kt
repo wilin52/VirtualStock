@@ -21,7 +21,7 @@ class LlmClientScoreTest {
 
     @Test
     fun `online enhance consumes the model score and reports the online model`() = runBlocking {
-        val content = """{"signal":"SELL","confidence":82,"score":-0.52,"summary":"在线结论","key_reasons":["技术转弱"],"risks":["波动"],"action":"谨慎"}"""
+        val content = """{"factor_scores":{"momentum":-0.52,"flow":-0.52,"technical":-0.52,"rates":-0.52,"dollar":-0.52,"china":-0.52,"news":-0.52,"short":-0.52},"summary":"在线结论","key_reasons":["技术转弱"],"risks":["波动"],"action":"谨慎"}"""
         val response = JSONObject().apply {
             put("choices", JSONArray().apply {
                 put(JSONObject().apply {
@@ -50,7 +50,16 @@ class LlmClientScoreTest {
                 confidence = 60,
                 score = 0.20,
                 summary = "本地结论",
-                factors = listOf(Factor("technical", "技术", "v", 0.3, "d")),
+                factors = listOf(
+                    Factor("momentum", "动量", "v", 0.3, "d"),
+                    Factor("flow", "买卖", "v", 0.3, "d"),
+                    Factor("technical", "技术", "v", 0.3, "d"),
+                    Factor("rates", "利率", "v", 0.3, "d"),
+                    Factor("dollar", "美元", "v", 0.3, "d"),
+                    Factor("china", "中国政策", "v", 0.3, "d"),
+                    Factor("news", "个股资讯", "v", 0.3, "d"),
+                    Factor("short", "淡仓", "v", 0.3, "d")
+                ),
                 actionPlan = "本地计划",
                 risks = listOf("本地风险")
             )

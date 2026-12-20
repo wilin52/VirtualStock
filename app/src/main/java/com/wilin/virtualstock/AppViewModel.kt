@@ -1879,7 +1879,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 signal = analysis.signal,
                 confidence = analysis.confidence,
                 score = analysis.score,
-                model = analysis.model
+                model = analysis.model,
+                factorScores = analysis.factors.associate { it.key to it.score }
             )
             commit(logged, "AI 自动买入 ${quote.name} $qty 股")
         } catch (e: Exception) {
@@ -1932,7 +1933,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 signal = analysis.signal,
                 confidence = analysis.confidence,
                 score = analysis.score,
-                model = modelLabel
+                model = modelLabel,
+                factorScores = analysis.factors.associate { it.key to it.score }
             )
             commit(logged, "$reason：AI 已卖出 ${quote.name} ${position.quantity} 股")
         } catch (e: Exception) {
@@ -1953,7 +1955,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         signal: Signal? = null,
         confidence: Int = 0,
         score: Double = 0.0,
-        model: String = ""
+        model: String = "",
+        factorScores: Map<String, Double> = emptyMap()
     ): AppData {
         val log = AutoTradeLog(
             id = UUID.randomUUID().toString(),
@@ -1969,7 +1972,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             signal = signal,
             confidence = confidence,
             score = score,
-            model = model
+            model = model,
+            factorScores = factorScores
         )
         return data.copy(autoLogs = (listOf(log) + data.autoLogs).take(150))
     }

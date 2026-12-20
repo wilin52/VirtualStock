@@ -294,7 +294,9 @@ data class AutoTradeLog(
     val confidence: Int = 0,
     val score: Double = 0.0,
     /** Model that produced the signal for this order, or the local risk rule. */
-    val model: String = ""
+    val model: String = "",
+    /** Factor scores captured at the decision point for later attribution and backtesting. */
+    val factorScores: Map<String, Double> = emptyMap()
 )
 
 enum class QaMode(val label: String) {

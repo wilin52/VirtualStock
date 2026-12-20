@@ -16,7 +16,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import kotlin.math.abs
 
 /**
  * Multi-provider LLM client. DeepSeek/Codex use OpenAI-compatible
@@ -303,18 +302,26 @@ class LlmClient(private val settings: AiSettings) {
 
     private fun applyRemote(local: AiAnalysis, content: String): AiAnalysis {
         val json = JSONObject(extractJson(content))
-        val rawScore = json.optDouble("score", local.score)
-        val score = when {
-            rawScore.isNaN() -> local.score
-            abs(rawScore) > 1.0 -> (rawScore / 100.0).coerceIn(-1.0, 1.0)
-            else -> rawScore.coerceIn(-1.0, 1.0)
-        }
-        val signal = AiEngine.signalForScore(score)
-        val confidence = AiEngine.confidenceForScore(score)
         val summary = json.optString("summary", local.summary).ifBlank { local.summary }
         val action = json.optString("action", local.actionPlan).ifBlank { local.actionPlan }
         val reasons = json.optJSONArray("key_reasons").toStringList()
         val risks = json.optJSONArray("risks").toStringList()
+        val remoteFactors = json.optJSONObject("factor_scores")
+        val factors = local.factors.map { factor ->
+            val remoteFactorScore = remoteFactors?.optDouble(factor.key, Double.NaN) ?: Double.NaN
+            if (remoteFactorScore.isFinite() && remoteFactorScore in -1.0..1.0) {
+                factor.copy(
+                    score = remoteFactorScore,
+                    detail = "在线模型复核：${factor.detail}"
+                )
+            } else {
+                // Use the deterministic local value when the model omits a factor.
+                factor.copy(detail = "在线模型未提供有效评分，沿用本地评分；${factor.detail}")
+            }
+        }
+        val score = AiEngine.aggregateFactorScore(factors.associate { it.key to it.score })
+        val signal = AiEngine.signalForScore(score)
+        val confidence = AiEngine.confidenceForScore(score)
         val remoteSummary = buildString {
             append(summary)
             if (reasons.isNotEmpty()) {
@@ -328,6 +335,7 @@ class LlmClient(private val settings: AiSettings) {
             confidence = confidence,
             score = score,
             summary = remoteSummary,
+            factors = factors,
             actionPlan = action,
             risks = (risks + local.risks).distinct().take(6),
             model = "在线模型 · ${settings.model}"
@@ -386,8 +394,8 @@ class LlmClient(private val settings: AiSettings) {
         news.take(10).forEach { appendLine("- [${it.topic}] ${it.title} (${it.source})") }
         appendLine()
         appendLine("必须只输出 JSON：")
-        appendLine("""{"score":-1到1,"summary":"不超过120字的中文结论","key_reasons":["..."],"risks":["..."],"action":"不超过80字的中文操作计划"}""")
-        appendLine("score 是唯一评分来源，范围 -1 到 1；系统会按 score 自动推导信号与置信度，请勿返回不一致的 signal/confidence。")
+        appendLine("""{"factor_scores":{"momentum":-1到1,"flow":-1到1,"technical":-1到1,"rates":-1到1,"dollar":-1到1,"china":-1到1,"news":-1到1,"short":-1到1},"summary":"不超过120字的中文结论","key_reasons":["..."],"risks":["..."],"action":"不超过80字的中文操作计划"}""")
+        appendLine("factor_scores 中每个分数必须是 -1 到 1 的数值。系统会使用统一权重汇总所有因子，再自动推导总分、信号与置信度；不要输出总分、signal 或 confidence。对数据缺失或无法判断的因子不要猜测，省略该项。")
         appendLine("不要给出保证收益的表述。")
     }
 

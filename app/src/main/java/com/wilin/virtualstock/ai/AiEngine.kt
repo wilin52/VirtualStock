@@ -20,6 +20,17 @@ import kotlin.math.round
  */
 object AiEngine {
 
+    private val factorWeights = linkedMapOf(
+        "momentum" to 0.17,
+        "flow" to 0.18,
+        "technical" to 0.16,
+        "rates" to 0.16,
+        "dollar" to 0.07,
+        "china" to 0.10,
+        "news" to 0.10,
+        "short" to 0.06
+    )
+
     private val positiveWords = listOf(
         "降准", "降息", "宽松", "刺激", "支持", "提振", "利好", "增长", "回购", "增持",
         "盈利", "扭亏", "中标", "合作", "突破", "创新高", "超预期", "复苏", "扩张",
@@ -80,16 +91,6 @@ object AiEngine {
             else -> 0.0
         }
 
-        val weights = linkedMapOf(
-            "momentum" to 0.17,
-            "flow" to 0.18,
-            "technical" to 0.16,
-            "rates" to 0.16,
-            "dollar" to 0.07,
-            "china" to 0.10,
-            "news" to 0.10,
-            "short" to 0.06
-        )
         val weighted = mapOf(
             "momentum" to momentum,
             "flow" to flowScore,
@@ -100,8 +101,7 @@ object AiEngine {
             "news" to stockNewsScore,
             "short" to shortScore
         )
-        val score = weights.entries.sumOf { (key, weight) -> (weighted[key] ?: 0.0) * weight }
-            .coerceIn(-1.0, 1.0)
+        val score = aggregateFactorScore(weighted)
 
         val signal = signalForScore(score)
         val confidence = confidenceForScore(score)
@@ -286,6 +286,11 @@ object AiEngine {
         }
         return analysis.factors.count { it.score * direction >= 0.15 }
     }
+
+    /** Aggregate factor scores using the same fixed weights for local and online analysis. */
+    fun aggregateFactorScore(scores: Map<String, Double>): Double = factorWeights.entries
+        .sumOf { (key, weight) -> (scores[key]?.takeIf { it.isFinite() } ?: 0.0).coerceIn(-1.0, 1.0) * weight }
+        .coerceIn(-1.0, 1.0)
 
     private fun buildRateScore(macro: MacroData): Double {
         var score = 0.0
