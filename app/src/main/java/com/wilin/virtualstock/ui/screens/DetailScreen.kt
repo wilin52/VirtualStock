@@ -774,9 +774,9 @@ private fun AiTeaser(
             if (analysis != null) {
                 Pill(
                     when (analysis.signal) {
-                        Signal.BUY -> "偏多 ${analysis.confidence}%"
-                        Signal.SELL -> "偏空 ${analysis.confidence}%"
-                        Signal.HOLD -> "观望 ${analysis.confidence}%"
+                        Signal.BUY -> "偏多 · 强度 ${analysis.confidence}"
+                        Signal.SELL -> "偏空 · 强度 ${analysis.confidence}"
+                        Signal.HOLD -> "观望 · 强度 ${analysis.confidence}"
                     },
                     color = when (analysis.signal) {
                         Signal.BUY -> RiseRed
@@ -1176,7 +1176,7 @@ private fun DetailSignalCard(state: AppUiState, code: String) {
                 filled = true
             )
             Spacer(Modifier.weight(1f))
-            Text("置信度 ${analysis.confidence}%", color = TextTertiary, fontSize = 9.5.sp)
+            Text("信号强度 ${analysis.confidence}/100", color = TextTertiary, fontSize = 9.5.sp)
         }
         Spacer(Modifier.height(8.dp))
         Text(analysis.summary, color = TextSecondary, fontSize = 11.sp, lineHeight = 17.sp)

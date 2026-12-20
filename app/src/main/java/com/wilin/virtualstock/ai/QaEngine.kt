@@ -61,7 +61,7 @@ object QaEngine {
             else -> "当前可以查看 AI 自动账户与人工账户的订单。"
         }
         return "你好，我是交易复盘问答助手。$focusLine\n\n" +
-            "我可以解释每笔交易的买卖原因、当时信号/置信度/评分、为什么还没有卖出、当前盈亏和复盘统计。" +
+            "我可以解释每笔交易的买卖原因、当时信号/信号强度/评分、为什么还没有卖出、当前盈亏和复盘统计。" +
             "也可以让我分析并优化模拟策略参数。直接提问即可，例如「为什么买小米」「为什么卖出」「帮我优化自动策略」。" +
             "在「在线」模式下，应用会提供线上数据查询工具，我可以按需查询最新行情、日K、新闻与宏观数据，再回答「09911 近一周走势」这类行情问题。"
     }
@@ -102,7 +102,7 @@ object QaEngine {
         val asksPnl = q.contains("亏") || q.contains("赚") || q.contains("盈亏") || q.contains("收益") ||
             q.contains("浮亏") || q.contains("浮盈") || q.contains("费用") || q.contains("表现")
         val asksReview = q.contains("复盘") || q.contains("胜率") || q.contains("总结") || q.contains("统计")
-        val asksModel = q.contains("模型") || q.contains("打分") || q.contains("因子") || q.contains("置信度") ||
+        val asksModel = q.contains("模型") || q.contains("打分") || q.contains("因子") || q.contains("信号强度") || q.contains("置信度") ||
             q.contains("评分") || q.contains("阈值") || q.contains("规则") || q.contains("判断")
         val asksAdvice = q.contains("怎么办") || q.contains("接下来") || q.contains("下一步") || q.contains("建议")
         val refersToFocus = focus != null && (q.contains("这笔") || q.contains("这个交易") ||
@@ -152,8 +152,8 @@ object QaEngine {
         if (asksSell) parts += answerSells(ctx, code)
         if (asksPnl) parts += positionSummary(ctx, code)
         if (asksModel) {
-            parts += "当前策略规则：只有在 AI 自动账户空仓、信号偏多、置信度达到设定门槛时才允许自动买入；" +
-                "持仓后先看止损/止盈，再看偏空信号和置信度决定是否卖出。"
+            parts += "当前策略规则：只有在 AI 自动账户空仓、信号偏多、信号强度达到设定门槛时才允许自动买入；" +
+                "持仓后先看止损/止盈，再看偏空信号和信号强度决定是否卖出。"
         }
         if (parts.isEmpty()) {
             val recent = ctx.data.autoLogs.filter { it.code == code }.take(3)
@@ -173,7 +173,7 @@ object QaEngine {
                 }
                 val config = ctx.data.autoConfigs[code]
                 if (config != null) {
-                    append("\n当前自动策略：${if (config.enabled) "已启用" else "未启用"}，止损 ${fmtNum(config.stopLossPct)}%，止盈 ${fmtNum(config.takeProfitPct)}%，最低置信度 ${config.minConfidence}%，最少同向因子 ${config.minConfirmingFactors} 个。")
+                    append("\n当前自动策略：${if (config.enabled) "已启用" else "未启用"}，止损 ${fmtNum(config.stopLossPct)}%，止盈 ${fmtNum(config.takeProfitPct)}%，最低信号强度 ${config.minConfidence}/100，最少同向因子 ${config.minConfirmingFactors} 个。")
                 }
             }
         }
@@ -200,15 +200,15 @@ object QaEngine {
         } else {
             if (log != null) {
                 val signal = log.signal?.let { signalLabel(it) } ?: "未记录"
-                sb.append("下单时模型信号：$signal，置信度 ${log.confidence}%，综合评分 ${formatScore(log.score)}。\n")
+                sb.append("下单时模型信号：$signal，信号强度 ${log.confidence}/100，综合评分 ${formatScore(log.score)}。\n")
                 if (log.model.isNotBlank()) sb.append("评分模型：${log.model}。\n")
                 val reason = log.reason.ifBlank { log.message.ifBlank { order.note.ifBlank { "未记录" } } }
                 sb.append("模型给出的原因：$reason\n")
                 val trigger = when (log.action.uppercase()) {
                     "STOP" -> "触发条件是价格跌到自动策略的止损线，所以卖出。"
                     "TAKE" -> "触发条件是价格涨到自动策略的止盈线，所以卖出。"
-                    "SELL" -> "触发条件是 AI 信号转为偏空且置信度达到策略门槛，所以卖出。"
-                    else -> if (buy) "触发条件包括：AI 账户该股空仓、信号偏多、置信度达到配置门槛，并按预算和整手数量下单。" else ""
+                    "SELL" -> "触发条件是 AI 信号转为偏空且信号强度达到策略门槛，所以卖出。"
+                    else -> if (buy) "触发条件包括：AI 账户该股空仓、信号偏多、信号强度达到配置门槛，并按预算和整手数量下单。" else ""
                 }
                 if (trigger.isNotBlank()) sb.append(trigger).append("\n")
             } else {
@@ -237,7 +237,7 @@ object QaEngine {
                 val stop = position?.avgCost?.times(1 - config.stopLossPct / 100.0)
                 val take = position?.avgCost?.times(1 + config.takeProfitPct / 100.0)
                 if (stop != null && take != null) {
-                    sb.append("\n当前自动策略：止损线约 ${formatPrice(stop)}，止盈线约 ${formatPrice(take)}；现价只有触发其中一条，或 AI 转空达到置信度门槛，才会自动卖出。")
+                    sb.append("\n当前自动策略：止损线约 ${formatPrice(stop)}，止盈线约 ${formatPrice(take)}；现价只有触发其中一条，或 AI 转空达到信号强度门槛，才会自动卖出。")
                 }
             }
         } else {
@@ -283,7 +283,7 @@ object QaEngine {
                 code == null -> ""
                 config == null -> "\n${nameOf(code)}当前没有配置自动策略。"
                 !config.enabled -> "\n${nameOf(code)}的自动策略当前未启用。"
-                else -> "\n${nameOf(code)}的自动策略已启用，但要同时满足「空仓 + 信号偏多 + 置信度 ≥ ${config.minConfidence}%」才会自动买入；目前还没有出现符合条件的成交。"
+                else -> "\n${nameOf(code)}的自动策略已启用，但要同时满足「空仓 + 信号偏多 + 信号强度 ≥ ${config.minConfidence}/100」才会自动买入；目前还没有出现符合条件的成交。"
             }
             return "AI 自动账户没有${code?.let { "${nameOf(it)}的" } ?: ""}自动买入成交记录。$suffix"
         }
@@ -293,7 +293,7 @@ object QaEngine {
                 val log = ctx.data.autoLogs.firstOrNull { it.tradeId == order.id }
                 append("\n• ${formatShortDate(order.timestamp)} ${order.name} ${fmtInt(order.quantity)} 股 @${formatPrice(order.price)}\n")
                 if (log != null) {
-                    append("  信号 ${signalLabel(log.signal ?: Signal.HOLD)}，置信度 ${log.confidence}%，评分 ${formatScore(log.score)}。\n")
+                    append("  信号 ${signalLabel(log.signal ?: Signal.HOLD)}，信号强度 ${log.confidence}/100，评分 ${formatScore(log.score)}。\n")
                     if (log.model.isNotBlank()) append("  模型：${log.model}\n")
                     append("  原因：${log.reason.ifBlank { log.message.ifBlank { order.note.ifBlank { "未记录" } } }}\n")
                 } else {
@@ -305,7 +305,7 @@ object QaEngine {
                     append("  当前价 ${formatPrice(price)}，持仓浮动 ${signed((price - pos.avgCost) * pos.quantity)}。\n")
                 }
             }
-            append("\n每笔自动买入还受到「空仓、置信度门槛、整手数量和预算」的共同约束。")
+            append("\n每笔自动买入还受到「空仓、信号强度门槛、整手数量和预算」的共同约束。")
         }
     }
 
@@ -332,7 +332,7 @@ object QaEngine {
                         "SELL" -> "AI 转空"
                         else -> log.action
                     }
-                    append("  触发：$action；当时信号 ${signalLabel(log.signal ?: Signal.HOLD)}，置信度 ${log.confidence}%，评分 ${formatScore(log.score)}。\n")
+                    append("  触发：$action；当时信号 ${signalLabel(log.signal ?: Signal.HOLD)}，信号强度 ${log.confidence}/100，评分 ${formatScore(log.score)}。\n")
                     if (log.model.isNotBlank()) append("  模型：${log.model}\n")
                     if (log.reason.isNotBlank()) append("  原因：${log.reason}\n")
                 }
@@ -352,7 +352,7 @@ object QaEngine {
             append("卖出条件：\n")
             append("1. 现价跌破持仓成本 ×（1 - 止损%）会触发止损；\n")
             append("2. 现价涨过持仓成本 ×（1 + 止盈%）会触发止盈；\n")
-            append("3. AI 信号转为偏空，且置信度和同向因子数都达到自动策略门槛，会触发信号卖出。\n")
+            append("3. AI 信号转为偏空，且信号强度和同向因子数都达到自动策略门槛，会触发信号卖出。\n")
             if (code != null) {
                 val config = ctx.data.autoConfigs[code]
                 val position = ctx.data.aiBook.positions[code]
@@ -464,9 +464,9 @@ object QaEngine {
             append("模型不是让大模型自由决定，本地引擎按固定因子打分：\n")
             append("• 8 个因子：价格动量、主动买卖、技术结构、美债/利率、美元、中国政策、个股资讯、SFC 淡仓；加权综合分范围 -1 到 +1。\n")
             append("• 综合分 ≥ +0.18 为偏多（BUY），≤ -0.18 为偏空（SELL），中间为观望（HOLD）。\n")
-            append("• 置信度由综合分换算；它只是显示值，不是“赚钱概率”。\n")
-            append("• AI 自动买入还需要：该股空仓 + 信号偏多 + 置信度达到配置门槛 + 同向因子数达到配置门槛；信号卖出也要满足置信度和同向因子门槛，止损/止盈优先。\n")
-            append("• 手动下单不经过模型，不会产生模型信号；自动成交会把信号、置信度、评分和原因写入日志。\n")
+            append("• 信号强度由综合分换算；它只是显示值，不是“赚钱概率”。\n")
+            append("• AI 自动买入还需要：该股空仓 + 信号偏多 + 信号强度达到配置门槛 + 同向因子数达到配置门槛；信号卖出也要满足信号强度和同向因子门槛，止损/止盈优先。\n")
+            append("• 手动下单不经过模型，不会产生模型信号；自动成交会把信号、信号强度、评分和原因写入日志。\n")
             append("• 当前启用的自动策略数量：$enabled 只。在线大模型只用于 AI 研判和问答，不参与自动下单；调用失败会回退本地引擎。")
         }
     }
@@ -480,7 +480,7 @@ object QaEngine {
             "1. 每笔自动买入的下单原因和当时信号；\n" +
             "2. 持仓的止损线、止盈线，以及为什么还没有卖出；\n" +
             "3. 过去交易的费用与已实现盈亏；\n" +
-            "4. 是否因为置信度门槛较低而出现边缘信号成交。\n\n" +
+            "4. 是否因为信号强度门槛较低而出现边缘信号成交。\n\n" +
             (r.lessons.take(3).joinToString("\n") { "• $it" })
     }
 
@@ -493,7 +493,7 @@ object QaEngine {
         } else {
             append("本次未提供工具；应用可能已附带【本次在线查询数据】。如果提供了，必须优先使用其中的价格、日期、涨跌幅、成交量和新闻，不要再说没有行情数据。")
         }
-        append("解释买入时必须引用订单时间和成交信息、当时的信号/置信度/评分以及模型原因；解释卖出时必须区分止损、止盈和信号转空。")
+        append("解释买入时必须引用订单时间和成交信息、当时的信号/信号强度/评分以及模型原因；解释卖出时必须区分止损、止盈和信号转空。")
         append("如果没有卖出记录，要说清楚当前未触发哪些卖出条件，不要编造卖出。")
         append("你可以解释模型规则、对比人工账户与 AI 自动账户、总结当前持仓和复盘；这是模拟盘，可以针对模拟自动策略提出具体的参数优化建议，")
         append("但不要给出新的实盘投资指令，不要承诺收益，也不要声称已经修改策略（实际应用需要用户确认）。")
@@ -512,7 +512,7 @@ object QaEngine {
         val ai = metrics(ctx, ctx.data.aiBook)
         val manual = metrics(ctx, ctx.data.manualBook)
         appendLine("账户、持仓、订单与模拟成交均为模拟盘记录，不接入券商；在线查询数据来自公开行情/资讯源，仅用于问答。")
-        appendLine("模型规则：8因子权重（动量17%、主动买卖18%、技术16%、利率16%、美元7%、中国政策10%、个股资讯10%、淡仓6%）；综合分≥+0.18偏多，≤-0.18偏空；置信度由评分换算，不是盈利概率。")
+        appendLine("模型规则：8因子权重（动量17%、主动买卖18%、技术16%、利率16%、美元7%、中国政策10%、个股资讯10%、淡仓6%）；综合分≥+0.18偏多，≤-0.18偏空；信号强度由评分换算，不是盈利概率。")
         appendLine("初始资金：${money(ctx.data.initialCapital)}")
         appendLine("AI 自动账户：总资产 ${money(ai.totalAssets)}，现金 ${money(ai.cash)}，持仓市值 ${money(ai.marketValue)}，今日盈亏 ${signed(ai.todayPnl)}，累计盈亏 ${signed(ai.totalPnl)}（${signedPct(ai.totalPnlPct)}），累计费用 ${money(ctx.data.aiBook.totalFees)}。")
         appendLine("人工账户：总资产 ${money(manual.totalAssets)}，现金 ${money(manual.cash)}，持仓市值 ${money(manual.marketValue)}，今日盈亏 ${signed(manual.todayPnl)}，累计盈亏 ${signed(manual.totalPnl)}（${signedPct(manual.totalPnlPct)}）。")
@@ -539,7 +539,7 @@ object QaEngine {
             appendLine("- 没有启用自动策略")
         } else {
             ctx.data.autoConfigs.values.filter { it.enabled }.forEach { c ->
-                appendLine("- ${nameOf(c.code)} ${c.code}：预算 ${money(c.budgetHkd)}，止损 ${fmtNum(c.stopLossPct)}%，止盈 ${fmtNum(c.takeProfitPct)}%，最低置信度 ${c.minConfidence}%，最少同向因子 ${c.minConfirmingFactors} 个，单日最多 ${c.maxTradesPerDay} 笔，休市演练 ${if (c.allowOffHours) "开" else "关"}")
+                appendLine("- ${nameOf(c.code)} ${c.code}：预算 ${money(c.budgetHkd)}，止损 ${fmtNum(c.stopLossPct)}%，止盈 ${fmtNum(c.takeProfitPct)}%，最低信号强度 ${c.minConfidence}/100，最少同向因子 ${c.minConfirmingFactors} 个，单日最多 ${c.maxTradesPerDay} 笔，休市演练 ${if (c.allowOffHours) "开" else "关"}")
             }
         }
         appendLine("AI 自动账户最近成交与日志：")
@@ -551,7 +551,7 @@ object QaEngine {
                 val log = ctx.data.autoLogs.firstOrNull { it.tradeId == o.id }
                 appendLine("- ${formatShortDate(o.timestamp)} ${sourceLabel(o.source)} ${if (o.side == Side.BUY) "买入" else "卖出"} ${o.name} ${o.code} ${fmtInt(o.quantity)} 股 @${formatPrice(o.price)}，手续费 ${money(o.fee)}" +
                     (if (o.side == Side.SELL) "，已实现 ${signed(o.realizedPnl)}" else "") +
-                    (log?.let { "；信号 ${it.signal?.let { s -> signalLabel(s) } ?: "未记录"}，置信度 ${it.confidence}%，评分 ${formatScore(it.score)}，模型 ${it.model.ifBlank { "未记录" }}；原因：${it.reason.ifBlank { it.message }}" } ?: "；没有对应自动日志"))
+                    (log?.let { "；信号 ${it.signal?.let { s -> signalLabel(s) } ?: "未记录"}，信号强度 ${it.confidence}/100，评分 ${formatScore(it.score)}，模型 ${it.model.ifBlank { "未记录" }}；原因：${it.reason.ifBlank { it.message }}" } ?: "；没有对应自动日志"))
             }
         }
         appendLine("AI 自动账户最近策略事件：")
@@ -572,7 +572,7 @@ object QaEngine {
         }
         val analysis = ctx.analysis.takeIf { ctx.analysisCode != null && (ctx.analysisCode == ctx.focusCode || ctx.analysisCode == focus?.code) }
         if (analysis != null) {
-            appendLine("最近一次页面研判：${signalLabel(analysis.signal)}，置信度 ${analysis.confidence}%，评分 ${formatScore(analysis.score)}；${analysis.summary}")
+            appendLine("最近一次页面研判：${signalLabel(analysis.signal)}，信号强度 ${analysis.confidence}/100，评分 ${formatScore(analysis.score)}；${analysis.summary}")
             analysis.factors.take(8).forEach { appendLine("- 因子 ${it.label}: ${it.value}，评分 ${formatScoreUnit(it.score)}，${it.detail}") }
         }
     }

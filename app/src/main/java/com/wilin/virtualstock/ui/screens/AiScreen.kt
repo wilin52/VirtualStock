@@ -1021,7 +1021,7 @@ private fun AutoTradeCard(state: AppUiState, viewModel: AppViewModel, code: Stri
             Tag("预算 HK$ ${String.format(Locale.US, "%,.0f", config.budgetHkd)}", TextSecondary)
             Tag("止损 ${String.format(Locale.US, "%.0f", config.stopLossPct)}%", FallGreen)
             Tag("止盈 ${String.format(Locale.US, "%.0f", config.takeProfitPct)}%", RiseRed)
-            Tag("置信 ≥${config.minConfidence}%", AccentOrange)
+            Tag("强度 ≥${config.minConfidence}/100", AccentOrange)
         }
         Spacer(Modifier.height(10.dp))
         Row(

@@ -65,6 +65,29 @@ class AppStore(context: Context) {
                     put("factorScores", JSONObject().apply {
                         l.factorScores.forEach { (key, value) -> put(key, value) }
                     })
+                    put("availableFactors", JSONArray(l.availableFactors))
+                })
+            }
+        })
+        put("decisionSnapshots", JSONArray().apply {
+            data.decisionSnapshots.takeLast(1200).forEach { snapshot ->
+                put(JSONObject().apply {
+                    put("code", snapshot.code)
+                    put("timestamp", snapshot.timestamp)
+                    put("quoteTimestamp", snapshot.quoteTimestamp)
+                    put("price", snapshot.price)
+                    put("isLive", snapshot.isLive)
+                    put("signal", snapshot.signal.name)
+                    put("score", snapshot.score)
+                    put("confidence", snapshot.confidence)
+                    put("model", snapshot.model)
+                    put("factorScores", JSONObject().apply {
+                        snapshot.factorScores.forEach { (key, value) -> put(key, value) }
+                    })
+                    put("dataQuality", snapshot.dataQuality)
+                    put("availableFactors", JSONArray(snapshot.availableFactors))
+                    put("budgetHkd", snapshot.budgetHkd)
+                    put("lotSize", snapshot.lotSize)
                 })
             }
         })
@@ -75,6 +98,15 @@ class AppStore(context: Context) {
             put("baseUrl", data.aiSettings.baseUrl)
             put("model", data.aiSettings.model)
             put("apiKey", data.aiSettings.apiKey)
+            put("apiKeys", JSONObject().apply {
+                data.aiSettings.apiKeys.forEach { (provider, key) -> put(provider, key) }
+            })
+            put("providerModels", JSONObject().apply {
+                data.aiSettings.providerModels.forEach { (provider, model) -> put(provider, model) }
+            })
+            put("providerBaseUrls", JSONObject().apply {
+                data.aiSettings.providerBaseUrls.forEach { (provider, baseUrl) -> put(provider, baseUrl) }
+            })
         })
         put("autoRisk", JSONObject().apply {
             put("maxPositions", data.autoRisk.maxPositions)
@@ -205,18 +237,79 @@ class AppStore(context: Context) {
                             val value = factors.optDouble(key, Double.NaN)
                             key.takeIf { value.isFinite() }?.let { it to value }
                         }.toMap()
-                    } ?: emptyMap()
+                    } ?: emptyMap(),
+                    availableFactors = o.optJSONArray("availableFactors")?.let { factors ->
+                        (0 until factors.length()).mapNotNull { index -> factors.optString(index).takeIf { it.isNotBlank() } }
+                    } ?: emptyList()
                 )
             }
         }
         val ai = json.optJSONObject("aiSettings")
+        val decisionSnapshots = mutableListOf<AiDecisionSnapshot>()
+        json.optJSONArray("decisionSnapshots")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val code = o.optString("code")
+                val signal = runCatching { Signal.valueOf(o.optString("signal")) }.getOrNull()
+                val factors = o.optJSONObject("factorScores")?.let { factorJson ->
+                    factorJson.keys().asSequence().mapNotNull { key ->
+                        val value = factorJson.optDouble(key, Double.NaN)
+                        key.takeIf { value.isFinite() }?.let { it to value }
+                    }.toMap()
+                } ?: emptyMap()
+                if (code.isNotBlank() && signal != null && o.optDouble("price", 0.0) > 0.0) {
+                    decisionSnapshots += AiDecisionSnapshot(
+                        code = code,
+                        timestamp = o.optLong("timestamp"),
+                        quoteTimestamp = o.optString("quoteTimestamp"),
+                        price = o.optDouble("price"),
+                        isLive = o.optBoolean("isLive"),
+                        signal = signal,
+                        score = o.optDouble("score", 0.0),
+                        confidence = o.optInt("confidence"),
+                        model = o.optString("model"),
+                        factorScores = factors,
+                        dataQuality = o.optString("dataQuality"),
+                        availableFactors = o.optJSONArray("availableFactors")?.let { factorArray ->
+                            (0 until factorArray.length()).mapNotNull { index ->
+                                factorArray.optString(index).takeIf { it.isNotBlank() }
+                            }
+                        } ?: emptyList(),
+                        budgetHkd = o.optDouble("budgetHkd", 0.0),
+                        lotSize = o.optInt("lotSize", 0)
+                    )
+                }
+            }
+        }
+        val activeProvider = AiProviders.from(ai?.optString("provider") ?: "deepseek").id
+        val activeApiKey = ai?.optString("apiKey") ?: ""
+        val savedApiKeys = ai?.optJSONObject("apiKeys")?.let { keys ->
+            keys.keys().asSequence().mapNotNull { provider ->
+                keys.optString(provider).takeIf { it.isNotBlank() }?.let { provider to it }
+            }.toMap()
+        }.orEmpty()
+        val savedModels = ai?.optJSONObject("providerModels")?.let { models ->
+            models.keys().asSequence().mapNotNull { provider ->
+                models.optString(provider).takeIf { it.isNotBlank() }?.let { provider to it }
+            }.toMap()
+        }.orEmpty()
+        val savedBaseUrls = ai?.optJSONObject("providerBaseUrls")?.let { baseUrls ->
+            baseUrls.keys().asSequence().mapNotNull { provider ->
+                baseUrls.optString(provider).takeIf { it.isNotBlank() }?.let { provider to it }
+            }.toMap()
+        }.orEmpty()
+        val activeBaseUrl = ai?.optString("baseUrl")?.takeIf { it.isNotBlank() } ?: "https://api.deepseek.com/v1"
+        val activeModel = ai?.optString("model")?.takeIf { it.isNotBlank() } ?: "deepseek-chat"
         val aiSettings = AiSettings(
             remoteEnabled = ai?.optBoolean("remoteEnabled") ?: false,
             autoUseOnline = ai?.optBoolean("autoUseOnline") ?: false,
-            provider = ai?.optString("provider") ?: "deepseek",
-            baseUrl = ai?.optString("baseUrl") ?: "https://api.deepseek.com/v1",
-            model = ai?.optString("model") ?: "deepseek-chat",
-            apiKey = ai?.optString("apiKey") ?: ""
+            provider = activeProvider,
+            baseUrl = activeBaseUrl,
+            model = activeModel,
+            apiKey = activeApiKey,
+            apiKeys = savedApiKeys + (if (activeApiKey.isNotBlank()) mapOf(activeProvider to activeApiKey) else emptyMap()),
+            providerModels = savedModels + mapOf(activeProvider to activeModel),
+            providerBaseUrls = savedBaseUrls + mapOf(activeProvider to activeBaseUrl)
         )
         val riskJson = json.optJSONObject("autoRisk")
         val autoRisk = AutoRiskControl(
@@ -235,6 +328,7 @@ class AppStore(context: Context) {
             watchlist = if (watchlist.isEmpty()) StockCatalog.defaultWatchlist else watchlist,
             autoConfigs = autoConfigs,
             autoLogs = autoLogs,
+            decisionSnapshots = decisionSnapshots.takeLast(1200),
             aiSettings = aiSettings,
             autoRisk = autoRisk,
             createdAt = json.optLong("createdAt", System.currentTimeMillis())

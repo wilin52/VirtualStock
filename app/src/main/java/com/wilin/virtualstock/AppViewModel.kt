@@ -17,6 +17,7 @@ import com.wilin.virtualstock.data.AccountBook
 import com.wilin.virtualstock.data.AccountKind
 import com.wilin.virtualstock.data.AccountMetrics
 import com.wilin.virtualstock.data.AiAnalysis
+import com.wilin.virtualstock.data.AiDecisionSnapshot
 import com.wilin.virtualstock.data.AiSettings
 import com.wilin.virtualstock.data.AppData
 import com.wilin.virtualstock.data.AppStore
@@ -362,7 +363,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             manualBook = current.data.manualBook,
             initialCapital = current.data.initialCapital,
             autoLogs = current.data.autoLogs,
-            quotes = current.quotes
+            quotes = current.quotes,
+            decisionSnapshots = current.data.decisionSnapshots
         )
         val settings = current.data.aiSettings
         _state.update {
@@ -447,7 +449,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveModelSelection(providerId: String, baseUrl: String, model: String, apiKey: String) {
+    fun saveModelSelection(
+        providerId: String,
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        apiKeys: Map<String, String> = emptyMap(),
+        providerModels: Map<String, String> = emptyMap(),
+        providerBaseUrls: Map<String, String> = emptyMap()
+    ) {
         val provider = AiProviders.from(providerId)
         val base = baseUrl.trim().trimEnd('/').ifBlank { provider.baseUrl }
         val modelName = model.trim().ifBlank { provider.defaultModel }
@@ -457,13 +467,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val current = _state.value.data.aiSettings
+        val providerKeys = current.apiKeys.toMutableMap().apply {
+            apiKeys.forEach { (id, savedKey) ->
+                if (savedKey.isBlank()) remove(id) else put(id, savedKey.trim())
+            }
+            if (key.isBlank()) remove(providerId) else put(providerId, key)
+        }
+        val savedModels = current.providerModels + providerModels.filterValues { it.isNotBlank() } + (providerId to modelName)
+        val savedBaseUrls = current.providerBaseUrls + providerBaseUrls.filterValues { it.isNotBlank() } + (providerId to base)
         val updated = current.copy(
             remoteEnabled = key.isNotBlank(),
-            autoUseOnline = current.autoUseOnline && key.isNotBlank(),
+            autoUseOnline = current.autoUseOnline,
             provider = providerId,
             baseUrl = base,
             model = modelName,
-            apiKey = key
+            apiKey = key,
+            apiKeys = providerKeys,
+            providerModels = savedModels,
+            providerBaseUrls = savedBaseUrls
         )
         onlineAutoCache.clear()
         onlineAutoEpoch++
@@ -745,7 +766,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             manualBook = state.data.manualBook,
             initialCapital = state.data.initialCapital,
             autoLogs = state.data.autoLogs,
-            quotes = state.quotes
+            quotes = state.quotes,
+            decisionSnapshots = state.data.decisionSnapshots
         )
         return QaContext(
             data = state.data,
@@ -1534,7 +1556,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     macro = macro,
                     short = short,
                     news = news,
-                    aiSettings = settings
+                    aiSettings = settings,
+                    candlesAreSynthetic = detail.candlesAreSynthetic
                 )
                 _state.update {
                     it.copy(
@@ -1580,7 +1603,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             showMessage("Base URL 需要以 http:// 或 https:// 开头")
             return
         }
-        val normalized = sanitized.copy(autoUseOnline = sanitized.autoUseOnline && sanitized.remoteEnabled)
+        val providerKeys = _state.value.data.aiSettings.apiKeys + sanitized.apiKeys
+        val updatedKeys = if (sanitized.apiKey.isBlank()) {
+            providerKeys - sanitized.provider
+        } else {
+            providerKeys + (sanitized.provider to sanitized.apiKey)
+        }
+        val normalized = sanitized.copy(
+            autoUseOnline = sanitized.autoUseOnline && sanitized.remoteEnabled,
+            apiKeys = updatedKeys,
+            providerModels = _state.value.data.aiSettings.providerModels + sanitized.providerModels +
+                (sanitized.provider to sanitized.model),
+            providerBaseUrls = _state.value.data.aiSettings.providerBaseUrls + sanitized.providerBaseUrls +
+                (sanitized.provider to sanitized.baseUrl)
+        )
         onlineAutoCache.clear()
         onlineAutoEpoch++
         commit(_state.value.data.copy(aiSettings = normalized), "AI 模型设置已保存")
@@ -1634,7 +1670,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             macro = ev.macro,
                             short = ev.short,
                             news = ev.news,
-                            aiSettings = settings
+                            aiSettings = settings,
+                            candlesAreSynthetic = ev.candlesAreSynthetic
                         )
                         if (epoch == onlineAutoEpoch &&
                             _state.value.data.aiSettings.autoUseOnline &&
@@ -1685,6 +1722,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val short: ShortPosition?,
         val news: List<NewsItem>,
         val candles: List<Candle>,
+        val candlesAreSynthetic: Boolean,
         val minute: List<com.wilin.virtualstock.data.PricePoint>,
         val at: Long
     )
@@ -1722,6 +1760,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     short = short,
                     news = news,
                     candles = detail.candles,
+                    candlesAreSynthetic = detail.candlesAreSynthetic,
                     minute = detail.minute,
                     at = System.currentTimeMillis()
                 )
@@ -1790,15 +1829,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val minFactors = if (autoOnline) maxOf(config.minConfirmingFactors, 2) else config.minConfirmingFactors
             val position = dataNow.aiBook.positions[config.code]
             val localAnalysis = AiEngine.analyze(
-                quote, ev.minute, ev.candles, ev.macro, ev.short, ev.news
+                quote, ev.minute, ev.candles, ev.macro, ev.short, ev.news, ev.candlesAreSynthetic
             )
             val stopPrice = position?.let { it.avgCost * (1 - config.stopLossPct / 100.0) }
             val takePrice = position?.let { it.avgCost * (1 + config.takeProfitPct / 100.0) }
             when {
                 position != null && stopPrice != null && quote.price <= stopPrice -> {
+                    recordDecisionSnapshot(config.code, quote, localAnalysis, config.budgetHkd)
                     autoSell(config, quote, position, "STOP", "触发止损", localAnalysis)
                 }
                 position != null && takePrice != null && quote.price >= takePrice -> {
+                    recordDecisionSnapshot(config.code, quote, localAnalysis, config.budgetHkd)
                     autoSell(config, quote, position, "TAKE", "触发止盈", localAnalysis)
                 }
                 else -> {
@@ -1817,6 +1858,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         localAnalysis
                     }
                     if (decisionAnalysis != null) {
+                        recordDecisionSnapshot(config.code, quote, decisionAnalysis, config.budgetHkd)
                         when {
                             position == null && decisionAnalysis.signal == Signal.BUY &&
                                 decisionAnalysis.confidence >= config.minConfidence &&
@@ -1838,6 +1880,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun recordDecisionSnapshot(code: String, quote: StockQuote, analysis: AiAnalysis, budgetHkd: Double) {
+        val data = _state.value.data
+        val now = System.currentTimeMillis()
+        val lastAt = data.decisionSnapshots.asReversed()
+            .firstOrNull { it.code == code && it.model == analysis.model }
+            ?.timestamp ?: 0L
+        if (now - lastAt < 60 * 60_000L) return
+        val snapshot = AiDecisionSnapshot(
+            code = code,
+            timestamp = now,
+            quoteTimestamp = quote.timestamp,
+            price = quote.price,
+            isLive = quote.isLive,
+            signal = analysis.signal,
+            score = analysis.score,
+            confidence = analysis.confidence,
+            model = analysis.model,
+            factorScores = analysis.factors.associate { it.key to it.score },
+            dataQuality = analysis.dataQuality,
+            availableFactors = analysis.factors.filter { it.available }.map { it.key },
+            budgetHkd = budgetHkd,
+            lotSize = quote.lotSize
+        )
+        commit(data.copy(decisionSnapshots = (data.decisionSnapshots + snapshot).takeLast(1200)), null)
+    }
+
     private fun consecutiveStops(logs: List<AutoTradeLog>, code: String): Int {
         var count = 0
         val trades = logs.filter { it.code == code && it.action in setOf("BUY", "SELL", "STOP", "TAKE") }
@@ -1851,7 +1919,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun buildBuyReason(analysis: AiAnalysis, quote: StockQuote): String {
         val flow = analysis.factors.firstOrNull { it.key == "flow" }?.value ?: ""
         val tech = analysis.factors.firstOrNull { it.key == "technical" }?.value ?: ""
-        return "AI 信号偏多（置信度 ${analysis.confidence}%，评分 ${"%.2f".format(analysis.score)}，同向因子 ${AiEngine.confirmingFactorCount(analysis)} 个）；" +
+        return "AI 信号偏多（信号强度 ${analysis.confidence}/100，评分 ${"%.2f".format(analysis.score)}，同向因子 ${AiEngine.confirmingFactorCount(analysis)} 个）；" +
             "$flow；$tech；空仓建仓"
     }
 
@@ -1865,7 +1933,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val newAi = TradingEngine.execute(
                 ai, quote, Side.BUY, qty,
                 source = OrderSource.AUTO,
-                note = "自动买入 · ${analysis.model} · 评分 ${"%.2f".format(analysis.score)} · 置信度 ${analysis.confidence}%"
+                note = "自动买入 · ${analysis.model} · 评分 ${"%.2f".format(analysis.score)} · 信号强度 ${analysis.confidence}/100"
             )
             val newData = dataNow.withAi(newAi)
             lastAutoTradeAt[config.code] = System.currentTimeMillis()
@@ -1873,14 +1941,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val detailReason = buildBuyReason(analysis, quote)
             val logged = addAutoLog(
                 newData, config.code, "BUY",
-                "自动买入 ${quote.name} $qty 股 @${formatPrice(quote.price)}，置信度 ${analysis.confidence}%",
+                "自动买入 ${quote.name} $qty 股 @${formatPrice(quote.price)}，信号强度 ${analysis.confidence}/100",
                 trade = trade,
                 reason = detailReason,
                 signal = analysis.signal,
                 confidence = analysis.confidence,
                 score = analysis.score,
                 model = analysis.model,
-                factorScores = analysis.factors.associate { it.key to it.score }
+                factorScores = analysis.factors.associate { it.key to it.score },
+                availableFactors = analysis.factors.filter { it.available }.map { it.key }
             )
             commit(logged, "AI 自动买入 ${quote.name} $qty 股")
         } catch (e: Exception) {
@@ -1922,7 +1991,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val detailReason = when (action) {
                 "STOP" -> "现价 ${formatPrice(quote.price)} 触发止损（成本 ${formatPrice(position.avgCost)}，止损线 ${formatPrice(position.avgCost * (1 - config.stopLossPct / 100.0))}）"
                 "TAKE" -> "现价 ${formatPrice(quote.price)} 触发止盈（成本 ${formatPrice(position.avgCost)}，止盈线 ${formatPrice(position.avgCost * (1 + config.takeProfitPct / 100.0))}）"
-                else -> "AI 转为偏空（置信度 ${analysis.confidence}%，评分 ${"%.2f".format(analysis.score)}）；" +
+                else -> "AI 转为偏空（信号强度 ${analysis.confidence}/100，评分 ${"%.2f".format(analysis.score)}）；" +
                     (analysis.factors.firstOrNull { it.key == "flow" }?.value ?: "")
             }
             val logged = addAutoLog(
@@ -1934,7 +2003,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 confidence = analysis.confidence,
                 score = analysis.score,
                 model = modelLabel,
-                factorScores = analysis.factors.associate { it.key to it.score }
+                factorScores = analysis.factors.associate { it.key to it.score },
+                availableFactors = analysis.factors.filter { it.available }.map { it.key }
             )
             commit(logged, "$reason：AI 已卖出 ${quote.name} ${position.quantity} 股")
         } catch (e: Exception) {
@@ -1956,7 +2026,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         confidence: Int = 0,
         score: Double = 0.0,
         model: String = "",
-        factorScores: Map<String, Double> = emptyMap()
+        factorScores: Map<String, Double> = emptyMap(),
+        availableFactors: List<String> = emptyList()
     ): AppData {
         val log = AutoTradeLog(
             id = UUID.randomUUID().toString(),
@@ -1973,7 +2044,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             confidence = confidence,
             score = score,
             model = model,
-            factorScores = factorScores
+            factorScores = factorScores,
+            availableFactors = availableFactors
         )
         return data.copy(autoLogs = (listOf(log) + data.autoLogs).take(150))
     }

@@ -137,7 +137,8 @@ data class Factor(
     val label: String,
     val value: String,
     val score: Double,
-    val detail: String
+    val detail: String,
+    val available: Boolean = true
 )
 
 enum class Signal { BUY, HOLD, SELL }
@@ -296,7 +297,25 @@ data class AutoTradeLog(
     /** Model that produced the signal for this order, or the local risk rule. */
     val model: String = "",
     /** Factor scores captured at the decision point for later attribution and backtesting. */
-    val factorScores: Map<String, Double> = emptyMap()
+    val factorScores: Map<String, Double> = emptyMap(),
+    val availableFactors: List<String> = emptyList()
+)
+
+data class AiDecisionSnapshot(
+    val code: String,
+    val timestamp: Long,
+    val quoteTimestamp: String,
+    val price: Double,
+    val isLive: Boolean,
+    val signal: Signal,
+    val score: Double,
+    val confidence: Int,
+    val model: String,
+    val factorScores: Map<String, Double>,
+    val dataQuality: String,
+    val availableFactors: List<String> = emptyList(),
+    val budgetHkd: Double = 0.0,
+    val lotSize: Int = 0
 )
 
 enum class QaMode(val label: String) {
@@ -344,7 +363,11 @@ data class AiSettings(
     val provider: String = "deepseek",
     val baseUrl: String = "https://api.deepseek.com/v1",
     val model: String = "deepseek-chat",
-    val apiKey: String = ""
+    val apiKey: String = "",
+    /** API credentials saved separately per provider so switching never reuses another provider's key. */
+    val apiKeys: Map<String, String> = emptyMap(),
+    val providerModels: Map<String, String> = emptyMap(),
+    val providerBaseUrls: Map<String, String> = emptyMap()
 ) {
     val configured: Boolean get() = remoteEnabled && apiKey.isNotBlank() && baseUrl.isNotBlank()
     val providerInfo: AiProviderInfo get() = AiProviders.from(provider)
@@ -370,6 +393,7 @@ data class AppData(
     val watchlist: List<String> = StockCatalog.defaultWatchlist,
     val autoConfigs: Map<String, AutoTradeConfig> = emptyMap(),
     val autoLogs: List<AutoTradeLog> = emptyList(),
+    val decisionSnapshots: List<AiDecisionSnapshot> = emptyList(),
     val aiSettings: AiSettings = AiSettings(),
     val autoRisk: AutoRiskControl = AutoRiskControl(),
     val createdAt: Long = System.currentTimeMillis()

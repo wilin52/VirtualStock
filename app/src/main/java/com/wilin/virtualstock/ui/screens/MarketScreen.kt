@@ -428,7 +428,7 @@ private fun RecommendationSection(
                 }
                 Spacer(Modifier.height(7.dp))
                 Text(
-                    "偏多/偏空由 AI 评分决定；置信度不足时显示「观望」。快捷买卖只进入人工账户。快速扫描未逐只检索个股新闻，详情页的完整研判会补齐新闻因子。",
+                    "偏多/偏空由 AI 评分决定；信号强度不足时显示「观望」。快捷买卖只进入人工账户。快速扫描未逐只检索个股新闻，详情页的完整研判会补齐新闻因子。",
                     color = TextTertiary,
                     fontSize = 8.5.sp,
                     lineHeight = 13.sp
@@ -499,7 +499,7 @@ private fun RecommendationRow(
                 Spacer(Modifier.width(5.dp))
                 Text(quote.code, color = TextTertiary, fontSize = 8.5.sp)
                 Spacer(Modifier.width(5.dp))
-                Pill("$signalLabel ${analysis.confidence}%", signalColor)
+                Pill("$signalLabel · 强度 ${analysis.confidence}", signalColor)
             }
             Spacer(Modifier.height(3.dp))
             Text(

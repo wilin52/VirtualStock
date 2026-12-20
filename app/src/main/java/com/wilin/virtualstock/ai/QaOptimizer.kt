@@ -71,7 +71,7 @@ object QaOptimizer {
             return QaOptimizationPlan("$why\n\n可以先在“自动”页面配置策略，或给我更多交易样本。", emptyList(), QaMode.LOCAL)
         }
         val wantsMulti = listOf("多因子", "同向因子", "因子确认", "增加因子").any { question.contains(it) }
-        val wantsConfidence = listOf("置信度", "提高置信", "最低置信").any { question.contains(it) }
+        val wantsConfidence = listOf("信号强度", "置信度", "提高置信", "最低置信").any { question.contains(it) }
         val wantsFewerTrades = listOf("频繁", "交易太多", "减少交易", "每日次数", "日内次数").any { question.contains(it) }
         val wantsNoOffHours = listOf("休市", "盘后", "非交易时段").any { question.contains(it) }
         val generic = listOf("优化", "调参", "帮我修改", "帮我改", "修改策略", "调整策略", "改进策略", "帮我调整", "整体调整", "全面优化").any { question.contains(it) }
@@ -107,7 +107,7 @@ object QaOptimizer {
         val a = change.before
         val b = change.after
         val out = mutableListOf<String>()
-        if (a.minConfidence != b.minConfidence) out += "最低置信度 ${a.minConfidence}% → ${b.minConfidence}%"
+        if (a.minConfidence != b.minConfidence) out += "最低信号强度 ${a.minConfidence}/100 → ${b.minConfidence}/100"
         if (a.minConfirmingFactors != b.minConfirmingFactors) out += "同向因子 ${a.minConfirmingFactors} → ${b.minConfirmingFactors} 个"
         if (a.maxTradesPerDay != b.maxTradesPerDay) out += "每日自动成交 ${a.maxTradesPerDay} → ${b.maxTradesPerDay} 次"
         if (a.allowOffHours != b.allowOffHours) out += "休市演练 ${if (a.allowOffHours) "开" else "关"} → ${if (b.allowOffHours) "开" else "关"}"
@@ -135,9 +135,9 @@ object QaOptimizer {
         appendLine()
         appendLine("本地模型规则（用于判断参数）：")
         appendLine("综合分 = 0.17×动量 + 0.18×主动买卖 + 0.16×技术 + 0.16×美债利率 + 0.07×美元 + 0.10×中国政策 + 0.10×个股资讯 + 0.06×SFC淡仓。")
-        appendLine("综合分 ≥ +0.18 为偏多，≤ -0.18 为偏空，否则观望。当前置信度由综合分换算，不是赚钱概率。")
-        appendLine("自动策略买入要求：空仓 + 偏多 + 置信度 ≥ minConfidence + 同向因子数 ≥ minConfirmingFactors。")
-        appendLine("自动信号卖出要求：持仓 + 偏空 + 置信度 ≥ minConfidence + 同向因子数 ≥ minConfirmingFactors；止损和止盈优先。")
+        appendLine("综合分 ≥ +0.18 为偏多，≤ -0.18 为偏空，否则观望。当前信号强度由综合分换算，不是赚钱概率。")
+        appendLine("自动策略买入要求：空仓 + 偏多 + 信号强度 ≥ minConfidence + 同向因子数 ≥ minConfirmingFactors。")
+        appendLine("自动信号卖出要求：持仓 + 偏空 + 信号强度 ≥ minConfidence + 同向因子数 ≥ minConfirmingFactors；止损和止盈优先。")
         appendLine()
         appendLine("【当前模拟账户上下文】")
         append(QaEngine.buildContext(ctx))

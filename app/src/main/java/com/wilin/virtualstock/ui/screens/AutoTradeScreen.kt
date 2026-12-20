@@ -303,8 +303,8 @@ fun AutoTradeScreen(state: AppUiState, viewModel: AppViewModel, code: String) {
                         }
                     )
                     ConfigSlider(
-                        label = "最低置信度",
-                        value = "${draft.minConfidence}%",
+                        label = "最低信号强度",
+                        value = "${draft.minConfidence}/100",
                         sliderValue = draft.minConfidence.toFloat(),
                         range = 50f..90f,
                         onChange = {
@@ -356,9 +356,9 @@ fun AutoTradeScreen(state: AppUiState, viewModel: AppViewModel, code: String) {
                 ) {
                     Text("执行规则", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(7.dp))
-                    Rule("无持仓且 AI 信号为「偏多」、置信度与同向因子数均达到阈值时，按预算分批买入（同向因子设为 0 表示不额外限制）。")
+                    Rule("无持仓且 AI 信号为「偏多」、信号强度与同向因子数均达到阈值时，按预算分批买入（同向因子设为 0 表示不额外限制）。")
                     Rule("持仓后触发止损或止盈时，优先全部卖出。")
-                    Rule("AI 转为「偏空」，置信度与同向因子数均达到阈值时，模拟卖出。")
+                    Rule("AI 转为「偏空」，信号强度与同向因子数均达到阈值时，模拟卖出。")
                     Rule("同一股票两次自动成交至少间隔 2 分钟，每日最多 ${draft.maxTradesPerDay} 次。")
                     Rule("使用 SFC 每周淡仓、前一交易日宏观与当天盘口快照；数据过期会自动刷新。")
                     Rule("在线模型自动评分按股票缓存约 15 分钟；订单日志会记录实际使用的是本地还是在线模型。")

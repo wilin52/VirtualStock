@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.sp
 import com.wilin.virtualstock.AppUiState
 import com.wilin.virtualstock.AppViewModel
 import com.wilin.virtualstock.ai.AiReviewResult
+import com.wilin.virtualstock.ai.DecisionTrackingSummary
+import com.wilin.virtualstock.ai.DecisionModelTracking
 import com.wilin.virtualstock.ai.ReviewedTrade
 import com.wilin.virtualstock.ai.ReviewEngine
 import com.wilin.virtualstock.data.OrderSource
@@ -69,7 +71,8 @@ fun AiReviewScreen(state: AppUiState, viewModel: AppViewModel) {
         manualBook = state.data.manualBook,
         initialCapital = state.data.initialCapital,
         autoLogs = state.data.autoLogs,
-        quotes = state.quotes
+        quotes = state.quotes,
+        decisionSnapshots = state.data.decisionSnapshots
     )
     Column(Modifier.fillMaxSize().background(NightBg)) {
         Row(
@@ -99,7 +102,7 @@ fun AiReviewScreen(state: AppUiState, viewModel: AppViewModel) {
                     Text("复盘范围", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "仅统计 AI 自动账户内的自动成交。每一笔自动订单都会保存下单时的模型信号、置信度和原因，成交后按已实现盈亏、当前浮盈和后续价格表现进行归因。",
+                        "仅统计 AI 自动账户内的自动成交。每一笔自动订单都会保存下单时的模型信号、信号强度和原因，成交后按已实现盈亏、当前浮盈和后续价格表现进行归因。",
                         color = TextSecondary,
                         fontSize = 9.5.sp,
                         lineHeight = 15.sp
@@ -128,6 +131,7 @@ fun AiReviewScreen(state: AppUiState, viewModel: AppViewModel) {
                 }
             }
             item { ReviewSummary(review) }
+            item { DecisionTrackingCard(review.decisionTracking) }
             item { ReviewNarrative(review) }
             item { QaInviteCard(onOpen = { viewModel.openQa() }) }
             item {
@@ -167,6 +171,89 @@ fun AiReviewScreen(state: AppUiState, viewModel: AppViewModel) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun DecisionTrackingCard(summary: DecisionTrackingSummary) {
+    VCard(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+        Text("信号前瞻跟踪", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "记录 ${summary.snapshotCount} 个实时决策快照 · 平均可用因子 ${String.format(Locale.US, "%.1f", summary.avgAvailableFactorCount)}/8",
+            color = TextTertiary,
+            fontSize = 9.sp
+        )
+        Spacer(Modifier.height(10.dp))
+        HLine(color = NightBorder)
+        Spacer(Modifier.height(9.dp))
+        if (summary.byModel.isEmpty()) {
+            Text("等待积累可比较的实时信号。", color = TextTertiary, fontSize = 9.sp)
+        } else {
+            summary.byModel.forEach { model ->
+                ModelTrackingRow(model)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "按策略预算、整手和应用当前费率估算双边费用；未计滑点。卖出信号按反向收益统计，不代表可做空。仅为前瞻观察，不是历史回测或实际收益。",
+            color = TextTertiary,
+            fontSize = 8.5.sp,
+            lineHeight = 13.sp
+        )
+    }
+}
+
+@Composable
+private fun ModelTrackingRow(model: DecisionModelTracking) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(model.model, color = TextSecondary, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.weight(1f))
+            Text("${model.snapshotCount} 快照 · 因子 ${String.format(Locale.US, "%.1f", model.avgAvailableFactorCount)}/8", color = TextTertiary, fontSize = 8.5.sp)
+        }
+        Spacer(Modifier.height(7.dp))
+        Row {
+            TrackingHorizon(
+                label = "约 1 小时",
+                count = model.oneHourCount,
+                hitRate = model.oneHourHitRatePct,
+                avgReturn = model.oneHourAvgNetReturnPct,
+                modifier = Modifier.weight(1f)
+            )
+            TrackingHorizon(
+                label = "约 1 天",
+                count = model.oneDayCount,
+                hitRate = model.oneDayHitRatePct,
+                avgReturn = model.oneDayAvgNetReturnPct,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrackingHorizon(
+    label: String,
+    count: Int,
+    hitRate: Double,
+    avgReturn: Double,
+    modifier: Modifier
+) {
+    Column(modifier) {
+        Text(label, color = TextSecondary, fontSize = 9.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            if (count == 0) "--" else String.format(Locale.US, "%.1f%%", hitRate),
+            color = if (count == 0) TextTertiary else TextPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            if (count == 0) "暂无匹配样本" else String.format(Locale.US, "方向收益 %+.2f%% · %d 样本", avgReturn, count),
+            color = TextTertiary,
+            fontSize = 8.5.sp
+        )
     }
 }
 

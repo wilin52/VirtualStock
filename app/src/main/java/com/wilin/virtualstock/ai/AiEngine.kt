@@ -50,12 +50,14 @@ object AiEngine {
         candles: List<Candle>,
         macro: MacroData,
         short: ShortPosition?,
-        news: List<NewsItem>
+        news: List<NewsItem>,
+        candlesAreSynthetic: Boolean = false
     ): AiAnalysis {
         val flow = orderFlow(minute)
-        val ma5 = movingAverage(candles, 5)
-        val ma20 = movingAverage(candles, 20)
-        val fiveDay = fiveDayReturn(candles)
+        val usableCandles = if (candlesAreSynthetic) emptyList() else candles
+        val ma5 = movingAverage(usableCandles, 5)
+        val ma20 = movingAverage(usableCandles, 20)
+        val fiveDay = fiveDayReturn(usableCandles)
         val technicalLabel = when {
             ma5 == null || ma20 == null -> "样本不足"
             quote.price > ma5 && ma5 > ma20 -> "价 > MA5 > MA20"
@@ -90,6 +92,16 @@ object AiEngine {
             shortPct >= 1 -> -0.1
             else -> 0.0
         }
+        val factorAvailability = mapOf(
+            "momentum" to (quote.price > 0.0 && quote.prevClose > 0.0),
+            "flow" to (minute.size >= 10 && flow.buyVolume + flow.sellVolume > 0L),
+            "technical" to (!candlesAreSynthetic && ma5 != null && ma20 != null),
+            "rates" to (macro.isLive && (macro.us10yChangeBp != null || macro.fedChangeBp != null || macro.us10y != null || macro.fedRate != null)),
+            "dollar" to (macro.isLive && macro.dollarChangePct != null),
+            "china" to chinaNews.isNotEmpty(),
+            "news" to stockNews.isNotEmpty(),
+            "short" to (shortPct != null)
+        )
 
         val weighted = mapOf(
             "momentum" to momentum,
@@ -101,7 +113,7 @@ object AiEngine {
             "news" to stockNewsScore,
             "short" to shortScore
         )
-        val score = aggregateFactorScore(weighted)
+        val score = aggregateFactorScore(weighted, factorAvailability.filterValues { it }.keys)
 
         val signal = signalForScore(score)
         val confidence = confidenceForScore(score)
@@ -111,40 +123,45 @@ object AiEngine {
                 key = "momentum",
                 label = "价格动量",
                 value = "日内 ${formatSigned(quote.changePct)}% · 5日 ${formatSigned(fiveDay)}%",
-                score = momentum,
+                score = if (factorAvailability["momentum"] == true) momentum else 0.0,
                 detail = if (quote.changePct >= 0) {
                     "日内走势偏强，短线资金愿意在现价附近承接。"
                 } else {
                     "日内承压，反弹需要新的成交量配合。"
-                }
+                },
+                available = factorAvailability["momentum"] == true
             ),
             Factor(
                 key = "flow",
                 label = "主动买卖",
                 value = "买盘 ${(flow.buyRatio * 100).roundToInt()}% · 卖盘 ${(100 - flow.buyRatio * 100).roundToInt()}%",
-                score = flowScore,
+                score = if (factorAvailability["flow"] == true) flowScore else 0.0,
                 detail = if (minute.size < 10) {
                     "分时样本不足，主动买卖估算参考价值有限。"
                 } else {
                     "按逐分钟价格方向拆分成交量，当前主动买盘占比 ${(flow.buyRatio * 100).roundToInt()}%。"
-                }
+                },
+                available = factorAvailability["flow"] == true
             ),
             Factor(
                 key = "technical",
                 label = "技术结构",
                 value = technicalLabel,
-                score = technicalScore,
-                detail = if (ma5 != null && ma20 != null) {
+                score = if (factorAvailability["technical"] == true) technicalScore else 0.0,
+                detail = if (candlesAreSynthetic) {
+                    "行情接口未返回真实历史K线；合成K线仅用于展示，技术因子不参与评分。"
+                } else if (ma5 != null && ma20 != null) {
                     "MA5 ${fmt(ma5)} / MA20 ${fmt(ma20)}，现价 ${fmt(quote.price)}。"
                 } else {
                     "历史K线不足，暂不判断均线结构。"
-                }
+                },
+                available = factorAvailability["technical"] == true
             ),
             Factor(
                 key = "rates",
                 label = "美债与利率",
                 value = macro.us10y?.let { "10Y ${String.format("%.2f", it)}%" } ?: "暂无数据",
-                score = rateScore,
+                score = if (factorAvailability["rates"] == true) rateScore else 0.0,
                 detail = buildString {
                     macro.us10yChangeBp?.let { append("5日变动 ${formatSigned(it)}bp；") }
                     macro.fedRate?.let { append("美联储有效利率 ${String.format("%.2f", it)}%；") }
@@ -155,7 +172,8 @@ object AiEngine {
                             else -> "利率环境对估值影响中性。"
                         }
                     )
-                }
+                },
+                available = factorAvailability["rates"] == true
             ),
             Factor(
                 key = "dollar",
@@ -163,42 +181,46 @@ object AiEngine {
                 value = macro.dollarIndex?.let {
                     (if (macro.dollarIsProxy) "美元指数代理 " else "DXY ") + String.format("%.2f", it)
                 } ?: "暂无数据",
-                score = dollarScore,
+                score = if (factorAvailability["dollar"] == true) dollarScore else 0.0,
                 detail = macro.dollarChangePct?.let {
                     val direction = if (it > 0.05) "美元走强，通常不利于港股风险偏好" else if (it < -0.05) "美元走弱，对港股风险偏好偏正面" else "美元区间震荡"
                     "美元指数5日 ${formatSigned(it)}%。$direction。"
-                } ?: "美元指数暂无数据。"
+                } ?: "美元指数暂无数据。",
+                available = factorAvailability["dollar"] == true
             ),
             Factor(
                 key = "china",
                 label = "中国政策",
                 value = if (chinaNews.isEmpty()) "暂无症状" else "情绪 ${sentimentLabel(chinaScore)} · ${chinaNews.size}条",
-                score = chinaScore,
+                score = if (factorAvailability["china"] == true) chinaScore else 0.0,
                 detail = if (chinaNews.isEmpty()) {
                     "未检索到近3日相关政策资讯，按中性处理。"
                 } else {
                     "近期政策标题：" + chinaNews.take(2).joinToString("；") { it.title.take(32) }
-                }
+                },
+                available = factorAvailability["china"] == true
             ),
             Factor(
                 key = "news",
                 label = "个股资讯",
                 value = if (stockNews.isEmpty()) "暂无症状" else "情绪 ${sentimentLabel(stockNewsScore)} · ${stockNews.size}条",
-                score = stockNewsScore,
+                score = if (factorAvailability["news"] == true) stockNewsScore else 0.0,
                 detail = if (stockNews.isEmpty()) {
                     "未检索到近3日个股新闻，按中性处理。"
                 } else {
                     "近期标题：" + stockNews.take(2).joinToString("；") { it.title.take(32) }
-                }
+                },
+                available = factorAvailability["news"] == true
             ),
             Factor(
                 key = "short",
                 label = "淡仓压力",
                 value = shortPct?.let { "${String.format("%.2f", it)}% 已发行股本" } ?: "暂无申报",
-                score = shortScore,
+                score = if (factorAvailability["short"] == true) shortScore else 0.0,
                 detail = short?.let {
                     "SFC 最近一期合计淡仓 ${formatShares(it.shares)} 股，市值约 HK$ ${formatMoneyShort(it.valueHkd)}；申报日期 ${it.reportDate}。"
-                } ?: "未取得 SFC 淡仓申报数据。"
+                } ?: "未取得 SFC 淡仓申报数据。",
+                available = factorAvailability["short"] == true
             )
         )
 
@@ -211,7 +233,7 @@ object AiEngine {
             Signal.HOLD -> "中性"
         }
         val summary = buildString {
-            append("综合评分 ${formatSigned(score * 100.0)}，判断为「$signalWord」，置信度 $confidence%。")
+            append("综合评分 ${formatSigned(score * 100.0)}，判断为「$signalWord」，信号强度 $confidence/100。")
             if (best.score > 0.12) append("主要支撑来自${best.label}（${best.value}）。")
             if (worst.score < -0.12) append("主要拖累来自${worst.label}（${worst.value}）。")
             if (shortPct != null && shortPct >= 3) {
@@ -223,8 +245,8 @@ object AiEngine {
             Signal.SELL -> "以减仓/观望为主，不逆势加仓；若持仓较重，优先降低仓位。"
             Signal.HOLD -> "等待价格与成交量给出方向，暂不追涨杀跌；已有仓位按止盈止损执行。"
         }
-        val support = candles.takeLast(20).minOfOrNull { it.low } ?: quote.price * 0.95
-        val resistance = candles.takeLast(20).maxOfOrNull { it.high } ?: quote.price * 1.05
+        val support = usableCandles.takeLast(20).minOfOrNull { it.low } ?: quote.price * 0.95
+        val resistance = usableCandles.takeLast(20).maxOfOrNull { it.high } ?: quote.price * 1.05
         val risks = buildList {
             if (shortPct != null && shortPct >= 3) add("淡仓占比 ${String.format("%.2f", shortPct)}%，可能出现剧烈双向波动。")
             if ((macro.us10yChangeBp ?: 0.0) > 5) add("美债收益率快速上行，可能压制港股估值。")
@@ -240,6 +262,8 @@ object AiEngine {
             append(" · 淡仓：")
             append(if (short != null) "SFC ${short.reportDate}" else "无数据")
             append(" · 资讯：${news.size}条")
+            append(" · 因子数据覆盖：${factorAvailability.values.count { it }}/8")
+            if (candlesAreSynthetic) append(" · 技术K线：合成展示数据，未用于评分")
         }
         return AiAnalysis(
             signal = signal,
@@ -268,7 +292,7 @@ object AiEngine {
         else -> Signal.HOLD
     }
 
-    /** A deterministic, non-probabilistic confidence display derived from score. */
+    /** A deterministic signal-strength display derived from score, not a probability. */
     fun confidenceForScore(score: Double): Int {
         val magnitude = abs(score)
         return if (magnitude < 0.08) {
@@ -284,12 +308,15 @@ object AiEngine {
             Signal.SELL -> -1.0
             Signal.HOLD -> return 0
         }
-        return analysis.factors.count { it.score * direction >= 0.15 }
+        return analysis.factors.count { it.available && it.score * direction >= 0.15 }
     }
 
     /** Aggregate factor scores using the same fixed weights for local and online analysis. */
-    fun aggregateFactorScore(scores: Map<String, Double>): Double = factorWeights.entries
-        .sumOf { (key, weight) -> (scores[key]?.takeIf { it.isFinite() } ?: 0.0).coerceIn(-1.0, 1.0) * weight }
+    fun aggregateFactorScore(scores: Map<String, Double>, availableKeys: Set<String> = factorWeights.keys): Double = factorWeights.entries
+        .sumOf { (key, weight) ->
+            val score = scores[key]?.takeIf { it.isFinite() }?.coerceIn(-1.0, 1.0) ?: 0.0
+            (if (key in availableKeys) score else 0.0) * weight
+        }
         .coerceIn(-1.0, 1.0)
 
     private fun buildRateScore(macro: MacroData): Double {

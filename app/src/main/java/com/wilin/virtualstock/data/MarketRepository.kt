@@ -19,8 +19,11 @@ data class StockDetailData(
     val quote: StockQuote,
     val minute: List<PricePoint>,
     val candles: List<Candle>,
-    val orderBook: OrderBook
+    val orderBook: OrderBook,
+    val candlesAreSynthetic: Boolean = false
 )
+
+private data class CandleCacheEntry(val at: Long, val candles: List<Candle>, val synthetic: Boolean)
 
 private data class RecommendationCandidate(
     val item: RecommendationItem,
@@ -31,7 +34,7 @@ class MarketRepository(private val api: MarketApi = MarketApi()) {
 
     private val quoteCache = ConcurrentHashMap<String, StockQuote>()
     private val minuteCache = ConcurrentHashMap<String, Pair<Long, List<PricePoint>>>()
-    private val candleCache = ConcurrentHashMap<String, Pair<Long, List<Candle>>>()
+    private val candleCache = ConcurrentHashMap<String, CandleCacheEntry>()
     private var macroCache: Pair<Long, MacroData>? = null
     private var macroNewsCache: Pair<Long, List<NewsItem>>? = null
     private var shortCache: Pair<String, ShortPosition?>? = null
@@ -83,16 +86,22 @@ class MarketRepository(private val api: MarketApi = MarketApi()) {
                 minuteCache[normalized] = minuteNow to it
             }
         val candleNow = System.currentTimeMillis()
-        val candles = candleCache[normalized]
-            ?.takeIf { candleNow - it.first < 10 * 60_000 }
-            ?.second
-            ?: api.fetchCandles(normalized, 500).ifEmpty { api.syntheticCandles(quote) }
-                .also { candleCache[normalized] = candleNow to it }
+        val cachedCandles = candleCache[normalized]
+            ?.takeIf { candleNow - it.at < 10 * 60_000 }
+        val candleEntry = cachedCandles ?: run {
+            val liveCandles = api.fetchCandles(normalized, 500)
+            CandleCacheEntry(
+                at = candleNow,
+                candles = liveCandles.ifEmpty { api.syntheticCandles(quote) },
+                synthetic = liveCandles.isEmpty()
+            ).also { candleCache[normalized] = it }
+        }
         return StockDetailData(
             quote = quote,
             minute = mergeQuoteIntoMinute(quote, minute),
-            candles = candles,
-            orderBook = api.buildOrderBook(quote)
+            candles = candleEntry.candles,
+            orderBook = api.buildOrderBook(quote),
+            candlesAreSynthetic = candleEntry.synthetic
         )
     }
 
@@ -232,9 +241,10 @@ class MarketRepository(private val api: MarketApi = MarketApi()) {
         macro: MacroData,
         short: ShortPosition?,
         news: List<NewsItem>,
-        aiSettings: AiSettings
+        aiSettings: AiSettings,
+        candlesAreSynthetic: Boolean = false
     ): AiAnalysis {
-        val local = AiEngine.analyze(quote, minute, candles, macro, short, news)
+        val local = AiEngine.analyze(quote, minute, candles, macro, short, news, candlesAreSynthetic)
         if (!aiSettings.configured) return local
         val remote = runCatching {
             LlmClient(aiSettings).enhance(quote, local, macro, short, news)

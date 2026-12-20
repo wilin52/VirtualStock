@@ -65,9 +65,26 @@ fun ModelSelectionScreen(state: AppUiState, viewModel: AppViewModel) {
     var provider by remember(state.modelSelectProvider, settings.provider) {
         mutableStateOf(state.modelSelectProvider)
     }
-    var baseUrl by remember(settings.baseUrl) { mutableStateOf(settings.baseUrl) }
-    var model by remember(settings.model) { mutableStateOf(settings.model) }
-    var apiKey by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
+    var draftModels by remember(settings.provider, settings.model, settings.providerModels) {
+        mutableStateOf(settings.providerModels + (settings.provider to settings.model))
+    }
+    var draftBaseUrls by remember(settings.provider, settings.baseUrl, settings.providerBaseUrls) {
+        mutableStateOf(settings.providerBaseUrls + (settings.provider to settings.baseUrl))
+    }
+    var baseUrl by remember(settings.provider, settings.baseUrl, settings.providerBaseUrls) {
+        mutableStateOf(settings.providerBaseUrls[provider] ?: if (provider == settings.provider) settings.baseUrl else "")
+    }
+    var model by remember(settings.provider, settings.model, settings.providerModels) {
+        mutableStateOf(settings.providerModels[provider] ?: if (provider == settings.provider) settings.model else "")
+    }
+    var draftApiKeys by remember(settings.provider, settings.apiKey, settings.apiKeys) {
+        mutableStateOf(
+            settings.apiKeys + (if (settings.apiKey.isNotBlank()) mapOf(settings.provider to settings.apiKey) else emptyMap())
+        )
+    }
+    var apiKey by remember(settings.provider, settings.apiKey, settings.apiKeys) {
+        mutableStateOf(settings.apiKeys[provider] ?: if (provider == settings.provider) settings.apiKey else "")
+    }
     val info = AiProviders.from(provider)
 
     Column(Modifier.fillMaxSize().background(NightBg)) {
@@ -116,8 +133,12 @@ fun ModelSelectionScreen(state: AppUiState, viewModel: AppViewModel) {
                             selected = p.id == provider,
                             onClick = {
                                 provider = p.id
-                                baseUrl = p.baseUrl
-                                model = p.defaultModel
+                                baseUrl = draftBaseUrls[p.id]
+                                    ?: if (p.id == settings.provider) settings.baseUrl else p.baseUrl
+                                model = draftModels[p.id]
+                                    ?: if (p.id == settings.provider) settings.model else p.defaultModel
+                                apiKey = draftApiKeys[p.id]
+                                    ?: if (p.id == settings.provider) settings.apiKey else ""
                                 viewModel.setModelSelectProvider(p.id)
                             }
                         )
@@ -145,16 +166,28 @@ fun ModelSelectionScreen(state: AppUiState, viewModel: AppViewModel) {
                 FieldLabel("Base URL")
                 Field(
                     value = baseUrl,
-                    onValueChange = { baseUrl = it },
+                    onValueChange = {
+                        baseUrl = it
+                        draftBaseUrls = draftBaseUrls + (provider to it)
+                    },
                     placeholder = info.baseUrl
                 )
                 Spacer(Modifier.height(10.dp))
                 FieldLabel("API Key")
                 Field(
                     value = apiKey,
-                    onValueChange = { apiKey = it },
+                    onValueChange = {
+                        apiKey = it
+                        draftApiKeys = draftApiKeys + (provider to it)
+                    },
                     placeholder = info.keyHint,
                     password = true
+                )
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    "每个服务商分别保存 API Key、Base URL 和模型名称；切换时会恢复对应配置。",
+                    color = TextTertiary,
+                    fontSize = 8.5.sp
                 )
                 Spacer(Modifier.height(12.dp))
                 Box(
@@ -184,7 +217,10 @@ fun ModelSelectionScreen(state: AppUiState, viewModel: AppViewModel) {
                 FieldLabel("模型名称")
                 Field(
                     value = model,
-                    onValueChange = { model = it },
+                    onValueChange = {
+                        model = it
+                        draftModels = draftModels + (provider to it)
+                    },
                     placeholder = info.defaultModel
                 )
                 if (state.modelList.isNotEmpty()) {
@@ -197,7 +233,10 @@ fun ModelSelectionScreen(state: AppUiState, viewModel: AppViewModel) {
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (id == model) AccentOrange.copy(alpha = 0.16f) else Color.Transparent)
-                                .clickable { model = id }
+                                .clickable {
+                                    model = id
+                                    draftModels = draftModels + (provider to id)
+                                }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -238,7 +277,12 @@ fun ModelSelectionScreen(state: AppUiState, viewModel: AppViewModel) {
                     .height(44.dp)
                     .clip(RoundedCornerShape(11.dp))
                     .background(AccentOrange)
-                    .clickable { viewModel.saveModelSelection(provider, baseUrl, model, apiKey) },
+                    .clickable {
+                        viewModel.saveModelSelection(
+                            provider, baseUrl, model, apiKey,
+                            draftApiKeys, draftModels, draftBaseUrls
+                        )
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Text("保存并启用", color = Color(0xFF1B1207), fontSize = 13.sp, fontWeight = FontWeight.Bold)

@@ -919,7 +919,7 @@ fun ConfidenceGauge(
                 fontSize = 21.sp,
                 fontWeight = FontWeight.Bold
             )
-            Text("置信度 $confidence%", color = TextSecondary, fontSize = 10.5.sp)
+            Text("信号强度 $confidence/100", color = TextSecondary, fontSize = 10.5.sp)
         }
     }
 }

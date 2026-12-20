@@ -1,6 +1,7 @@
 package com.wilin.virtualstock.ai
 
 import com.wilin.virtualstock.data.AccountBook
+import com.wilin.virtualstock.data.AiDecisionSnapshot
 import com.wilin.virtualstock.data.AutoTradeLog
 import com.wilin.virtualstock.data.OrderSource
 import com.wilin.virtualstock.data.Side
@@ -39,8 +40,33 @@ data class AiReviewResult(
     val narrative: String,
     val lessons: List<String>,
     val trades: List<ReviewedTrade>,
+    val decisionTracking: DecisionTrackingSummary = DecisionTrackingSummary(),
     val generatedAt: Long = System.currentTimeMillis(),
     val model: String = "本地复盘模型"
+)
+
+data class DecisionTrackingSummary(
+    val snapshotCount: Int = 0,
+    val avgAvailableFactorCount: Double = 0.0,
+    val oneHourCount: Int = 0,
+    val oneHourHitRatePct: Double = 0.0,
+    val oneHourAvgNetReturnPct: Double = 0.0,
+    val oneDayCount: Int = 0,
+    val oneDayHitRatePct: Double = 0.0,
+    val oneDayAvgNetReturnPct: Double = 0.0,
+    val byModel: List<DecisionModelTracking> = emptyList()
+)
+
+data class DecisionModelTracking(
+    val model: String,
+    val snapshotCount: Int,
+    val avgAvailableFactorCount: Double,
+    val oneHourCount: Int,
+    val oneHourHitRatePct: Double,
+    val oneHourAvgNetReturnPct: Double,
+    val oneDayCount: Int,
+    val oneDayHitRatePct: Double,
+    val oneDayAvgNetReturnPct: Double
 )
 
 /**
@@ -59,7 +85,8 @@ object ReviewEngine {
         manualBook: AccountBook,
         initialCapital: Double,
         autoLogs: List<AutoTradeLog>,
-        quotes: Map<String, StockQuote>
+        quotes: Map<String, StockQuote>,
+        decisionSnapshots: List<AiDecisionSnapshot> = emptyList()
     ): AiReviewResult {
         val aiOrders = aiBook.orders.filter { it.source in autoSources }
         val aiMetrics = TradingEngine.metrics(aiBook, quotes, initialCapital)
@@ -125,7 +152,73 @@ object ReviewEngine {
             signalSellCount = signalSells,
             narrative = narrative,
             lessons = lessons,
-            trades = trades
+            trades = trades,
+            decisionTracking = trackDecisions(decisionSnapshots)
+        )
+    }
+
+    private data class DirectionalOutcome(val hit: Boolean, val netReturnPct: Double)
+
+    private fun trackDecisions(snapshots: List<AiDecisionSnapshot>): DecisionTrackingSummary {
+        val ordered = snapshots.filter { it.isLive && it.price > 0.0 }.sortedBy { it.timestamp }
+        val directional = ordered.filter { it.signal != com.wilin.virtualstock.data.Signal.HOLD }
+        fun outcomes(
+            currentSnapshots: List<AiDecisionSnapshot>,
+            horizonMs: Long,
+            maxDelayMs: Long
+        ): List<DirectionalOutcome> = currentSnapshots.mapNotNull { current ->
+            val target = current.timestamp + horizonMs
+            val future = ordered.firstOrNull {
+                it.code == current.code && it.timestamp >= target && it.timestamp <= target + maxDelayMs
+            } ?: return@mapNotNull null
+            if (current.budgetHkd <= 0.0 || current.lotSize <= 0) return@mapNotNull null
+            val quantity = TradingEngine.quantityForBudget(
+                current.budgetHkd * 0.995,
+                current.price,
+                current.lotSize
+            )
+            if (quantity <= 0) return@mapNotNull null
+            val notional = quantity * current.price
+            val marketReturn = (future.price / current.price - 1.0) * 100.0
+            val directionalReturn = if (current.signal == com.wilin.virtualstock.data.Signal.BUY) marketReturn else -marketReturn
+            val fees = TradingEngine.fees(notional, Side.BUY).total + TradingEngine.fees(notional, Side.SELL).total
+            val netReturn = directionalReturn - fees / notional * 100.0
+            DirectionalOutcome(netReturn > 0.0, netReturn)
+        }
+        fun hitRate(items: List<DirectionalOutcome>) =
+            if (items.isEmpty()) 0.0 else items.count { it.hit } * 100.0 / items.size
+        fun average(items: List<DirectionalOutcome>) =
+            if (items.isEmpty()) 0.0 else items.sumOf { it.netReturnPct } / items.size
+        val oneHour = outcomes(directional, 60 * 60_000L, 2 * 60 * 60_000L)
+        val oneDay = outcomes(directional, 24 * 60 * 60_000L, 48 * 60 * 60_000L)
+        fun summaryFor(model: String, modelSnapshots: List<AiDecisionSnapshot>): DecisionModelTracking {
+            val modelDirectional = modelSnapshots.filter { it.signal != com.wilin.virtualstock.data.Signal.HOLD }
+            val hour = outcomes(modelDirectional, 60 * 60_000L, 2 * 60 * 60_000L)
+            val day = outcomes(modelDirectional, 24 * 60 * 60_000L, 48 * 60 * 60_000L)
+            return DecisionModelTracking(
+                model = model,
+                snapshotCount = modelSnapshots.size,
+                avgAvailableFactorCount = modelSnapshots.map { it.availableFactors.size }.average().takeIf { it.isFinite() } ?: 0.0,
+                oneHourCount = hour.size,
+                oneHourHitRatePct = hitRate(hour),
+                oneHourAvgNetReturnPct = average(hour),
+                oneDayCount = day.size,
+                oneDayHitRatePct = hitRate(day),
+                oneDayAvgNetReturnPct = average(day)
+            )
+        }
+        return DecisionTrackingSummary(
+            snapshotCount = ordered.size,
+            avgAvailableFactorCount = ordered.map { it.availableFactors.size }.average().takeIf { it.isFinite() } ?: 0.0,
+            oneHourCount = oneHour.size,
+            oneHourHitRatePct = hitRate(oneHour),
+            oneHourAvgNetReturnPct = average(oneHour),
+            oneDayCount = oneDay.size,
+            oneDayHitRatePct = hitRate(oneDay),
+            oneDayAvgNetReturnPct = average(oneDay),
+            byModel = ordered.groupBy { it.model.ifBlank { "未知模型" } }
+                .map { (model, modelSnapshots) -> summaryFor(model, modelSnapshots) }
+                .sortedByDescending { it.snapshotCount }
         )
     }
 
@@ -189,7 +282,7 @@ object ReviewEngine {
         } else if (closed == 0) {
             add("已有建仓但尚未平仓，当前无法评估已实现胜率；请确认止损/止盈线是否合理。")
         } else {
-            if (winRate < 50.0) add("已平仓胜率低于 50%，建议提高最低置信度或收紧入场条件，避免在弱势中频繁试多。")
+            if (winRate < 50.0) add("已平仓胜率低于 50%，建议提高最低信号强度或收紧入场条件，避免在弱势中频繁试多。")
             if (stops > takes) add("止损次数多于止盈，说明入场时机或止损宽度可能需要调整；可降低单次预算，等待更明确的趋势确认。")
             if (aiLead < -0.05) add("AI 账户目前跑输人工账户，建议逐笔检查买入理由，排除只靠单一技术因子触发的交易。")
             if (aiLead > 0.05 && closed >= 2) add("当前规则暂时领先人工账户，但样本仍小，建议保持仓位约束并继续记录更多闭环交易。")

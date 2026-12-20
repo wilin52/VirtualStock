@@ -309,17 +309,27 @@ class LlmClient(private val settings: AiSettings) {
         val remoteFactors = json.optJSONObject("factor_scores")
         val factors = local.factors.map { factor ->
             val remoteFactorScore = remoteFactors?.optDouble(factor.key, Double.NaN) ?: Double.NaN
-            if (remoteFactorScore.isFinite() && remoteFactorScore in -1.0..1.0) {
+            if (factor.available && remoteFactorScore.isFinite() && remoteFactorScore in -1.0..1.0) {
                 factor.copy(
                     score = remoteFactorScore,
                     detail = "在线模型复核：${factor.detail}"
                 )
             } else {
                 // Use the deterministic local value when the model omits a factor.
-                factor.copy(detail = "在线模型未提供有效评分，沿用本地评分；${factor.detail}")
+                factor.copy(
+                    score = if (factor.available) factor.score else 0.0,
+                    detail = if (factor.available) {
+                        "在线模型未提供有效评分，沿用本地评分；${factor.detail}"
+                    } else {
+                        "该因子数据缺失或质量不足，不参与评分；${factor.detail}"
+                    }
+                )
             }
         }
-        val score = AiEngine.aggregateFactorScore(factors.associate { it.key to it.score })
+        val score = AiEngine.aggregateFactorScore(
+            factors.associate { it.key to it.score },
+            factors.filter { it.available }.map { it.key }.toSet()
+        )
         val signal = AiEngine.signalForScore(score)
         val confidence = AiEngine.confidenceForScore(score)
         val remoteSummary = buildString {
@@ -338,7 +348,7 @@ class LlmClient(private val settings: AiSettings) {
             factors = factors,
             actionPlan = action,
             risks = (risks + local.risks).distinct().take(6),
-            model = "在线模型 · ${settings.model}"
+            model = "在线模型 · ${settings.providerInfo.label} · ${settings.model}"
         )
     }
 
@@ -387,7 +397,7 @@ class LlmClient(private val settings: AiSettings) {
         appendLine("美联储有效利率 ${macro.fedRate}%，美元指数 ${macro.dollarIndex}（5日 ${macro.dollarChangePct}%），")
         appendLine("恒指 ${macro.hsi}（${macro.hsiChangePct}%）。")
         appendLine("SFC 淡仓：${short?.shares ?: "无数据"} 股，占已发行股本 ${short?.pctOfShares ?: "未知"}%，申报日 ${short?.reportDate ?: "无"}。")
-        appendLine("本地引擎信号：${local.signal}，评分 ${local.score}，置信度 ${local.confidence}%。")
+        appendLine("本地引擎信号：${local.signal}，评分 ${local.score}，信号强度 ${local.confidence}/100。")
         appendLine("因子：")
         local.factors.forEach { appendLine("- ${it.label}: ${it.value}; 评分 ${it.score}; ${it.detail}") }
         appendLine("近3日新闻标题：")
@@ -395,7 +405,7 @@ class LlmClient(private val settings: AiSettings) {
         appendLine()
         appendLine("必须只输出 JSON：")
         appendLine("""{"factor_scores":{"momentum":-1到1,"flow":-1到1,"technical":-1到1,"rates":-1到1,"dollar":-1到1,"china":-1到1,"news":-1到1,"short":-1到1},"summary":"不超过120字的中文结论","key_reasons":["..."],"risks":["..."],"action":"不超过80字的中文操作计划"}""")
-        appendLine("factor_scores 中每个分数必须是 -1 到 1 的数值。系统会使用统一权重汇总所有因子，再自动推导总分、信号与置信度；不要输出总分、signal 或 confidence。对数据缺失或无法判断的因子不要猜测，省略该项。")
+        appendLine("factor_scores 中每个分数必须是 -1 到 1 的数值。系统会使用统一权重汇总所有因子，再自动推导总分、信号与信号强度；不要输出总分、signal 或 confidence。对数据缺失或无法判断的因子不要猜测，省略该项。")
         appendLine("不要给出保证收益的表述。")
     }
 

@@ -468,9 +468,9 @@ private fun AiBriefingCard(state: AppUiState, viewModel: AppViewModel) {
                 }
                 Pill(
                     text = when (analysis.signal) {
-                        Signal.BUY -> "偏多 ${analysis.confidence}%"
-                        Signal.SELL -> "偏空 ${analysis.confidence}%"
-                        Signal.HOLD -> "观望 ${analysis.confidence}%"
+                        Signal.BUY -> "偏多 · 强度 ${analysis.confidence}"
+                        Signal.SELL -> "偏空 · 强度 ${analysis.confidence}"
+                        Signal.HOLD -> "观望 · 强度 ${analysis.confidence}"
                     },
                     color = color
                 )
